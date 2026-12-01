@@ -1,4 +1,10 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindManyOptions } from 'typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -6,6 +12,19 @@ import { Queue } from 'bullmq';
 import { DlqJobEntity, DlqJobStatus } from './dlq-job.entity';
 import { QUEUE_NAMES } from '../queues/queue.constants';
 import { DLQ_MAX_ATTEMPTS, DLQ_BASE_DELAY_MS } from './dlq-retry.strategy';
+
+interface ClaimedDlqRow {
+  id: string;
+  jobId?: string;
+  job_id?: string;
+  queueName?: string;
+  queue_name?: string;
+  jobName?: string;
+  job_name?: string;
+  data?: Record<string, any>;
+  replayCount?: number | string;
+  replay_count?: number | string;
+}
 
 export interface DlqListOptions {
   queueName?: string;
@@ -129,45 +148,91 @@ export class DlqService {
 
   /**
    * Re-enqueue a single DLQ entry back into its original queue.
+   *
+   * Atomically transitions the row to REPLAYING before calling `queue.add` so
+   * concurrent requests or overlapping `replayAll` runs cannot enqueue the same
+   * entry twice. Replaying an already-replayed entry requires `force = true`.
    */
-  async replay(id: string, replayedBy: string): Promise<ReplayResult> {
-    const entity = await this.findOne(id);
+  async replay(id: string, replayedBy: string, force = false): Promise<ReplayResult> {
+    const allowedStatuses = force
+      ? [DlqJobStatus.FAILED, DlqJobStatus.REPLAYED]
+      : [DlqJobStatus.FAILED];
 
-    if (entity.status === DlqJobStatus.DISCARDED) {
-      throw new BadRequestException(`DLQ job ${id} has been discarded and cannot be replayed`);
+    const claim = await this.repo
+      .createQueryBuilder()
+      .update(DlqJobEntity)
+      .set({ status: DlqJobStatus.REPLAYING })
+      .where('id = :id', { id })
+      .andWhere('status IN (:...allowedStatuses)', { allowedStatuses })
+      .returning('*')
+      .execute();
+
+    const claimedRows = (claim.raw as ClaimedDlqRow[] | undefined) ?? [];
+    if (claimedRows.length === 0) {
+      const existing = await this.findOne(id);
+      if (existing.status === DlqJobStatus.DISCARDED) {
+        throw new BadRequestException(`DLQ job ${id} has been discarded and cannot be replayed`);
+      }
+      if (existing.status === DlqJobStatus.REPLAYING) {
+        throw new ConflictException(`DLQ job ${id} is currently being replayed`);
+      }
+      if (existing.status === DlqJobStatus.REPLAYED) {
+        throw new ConflictException(
+          `DLQ job ${id} has already been replayed; pass force=true to replay again`,
+        );
+      }
+      throw new ConflictException(`DLQ job ${id} could not be claimed for replay`);
     }
 
-    const queue = this.queues.get(entity.queueName);
+    const claimed = claimedRows[0];
+    const jobId = claimed.jobId ?? claimed.job_id ?? '';
+    const queueName = claimed.queueName ?? claimed.queue_name ?? '';
+    const jobName = claimed.jobName ?? claimed.job_name ?? '';
+    const data = claimed.data ?? {};
+    const replayCount = Number(claimed.replayCount ?? claimed.replay_count ?? 0);
+    const rollbackStatus = force && replayCount > 0 ? DlqJobStatus.REPLAYED : DlqJobStatus.FAILED;
+
+    const queue = this.queues.get(queueName);
     if (!queue) {
-      throw new BadRequestException(`No queue registered for '${entity.queueName}'`);
+      await this.repo.update(id, { status: rollbackStatus });
+      throw new BadRequestException(`No queue registered for '${queueName}'`);
     }
 
-    // Use BullMQ's built-in 'exponential' backoff (not the custom
-    // 'dlq-exponential' strategy) so that ANY worker — even those that
-    // don't register a custom backoffStrategies entry — can resolve the
-    // delay when a replayed job fails and needs to retry.
-    // Delay sequence: 1 s → 2 s → 4 s (3 retries).
-    const newJob = await queue.add(entity.jobName, entity.data, {
-      attempts: DLQ_MAX_ATTEMPTS,
-      backoff: { type: 'exponential', delay: DLQ_BASE_DELAY_MS },
-      removeOnComplete: true,
-      removeOnFail: false,
-    });
+    const deterministicJobId = `dlq:${id}:${replayCount}`;
+
+    let newJob: { id?: string };
+    try {
+      // Use BullMQ's built-in 'exponential' backoff (not the custom
+      // 'dlq-exponential' strategy) so that ANY worker — even those that
+      // don't register a custom backoffStrategies entry — can resolve the
+      // delay when a replayed job fails and needs to retry.
+      // Delay sequence: 1 s → 2 s → 4 s (3 retries).
+      newJob = await queue.add(jobName, data, {
+        jobId: deterministicJobId,
+        attempts: DLQ_MAX_ATTEMPTS,
+        backoff: { type: 'exponential', delay: DLQ_BASE_DELAY_MS },
+        removeOnComplete: true,
+        removeOnFail: false,
+      });
+    } catch (err) {
+      await this.repo.update(id, { status: rollbackStatus });
+      throw err;
+    }
 
     await this.repo.update(id, {
       status: DlqJobStatus.REPLAYED,
-      replayCount: entity.replayCount + 1,
+      replayCount: replayCount + 1,
       replayedBy,
     });
 
     this.logger.log(
-      `[DLQ] Replayed job ${entity.jobId} → new BullMQ job ${newJob.id} (queue=${entity.queueName}, by=${replayedBy})`,
+      `[DLQ] Replayed job ${jobId} → new BullMQ job ${newJob.id} (queue=${queueName}, by=${replayedBy}, force=${force})`,
     );
 
     return {
       dlqId: id,
-      jobId: entity.jobId,
-      queueName: entity.queueName,
+      jobId,
+      queueName,
       newBullJobId: newJob.id,
     };
   }
@@ -185,10 +250,14 @@ export class DlqService {
     const results: ReplayResult[] = [];
     for (const item of items) {
       try {
-        const result = await this.replay(item.id, replayedBy);
+        const result = await this.replay(item.id, replayedBy, false);
         results.push(result);
       } catch (err) {
-        this.logger.error(`[DLQ] Failed to replay ${item.id}: ${(err as Error).message}`);
+        if (err instanceof ConflictException) {
+          this.logger.warn(`[DLQ] Skipped ${item.id} during replayAll: ${err.message}`);
+        } else {
+          this.logger.error(`[DLQ] Failed to replay ${item.id}: ${(err as Error).message}`);
+        }
       }
     }
 
@@ -209,7 +278,9 @@ export class DlqService {
 
   // ── Stats ─────────────────────────────────────────────────────────────────
 
-  async stats(): Promise<Record<string, { failed: number; replayed: number; discarded: number }>> {
+  async stats(): Promise<
+    Record<string, { failed: number; replaying: number; replayed: number; discarded: number }>
+  > {
     const rows = await this.repo
       .createQueryBuilder('d')
       .select('d.queueName', 'queueName')
@@ -219,10 +290,13 @@ export class DlqService {
       .addGroupBy('d.status')
       .getRawMany<{ queueName: string; status: DlqJobStatus; count: string }>();
 
-    const result: Record<string, { failed: number; replayed: number; discarded: number }> = {};
+    const result: Record<
+      string,
+      { failed: number; replaying: number; replayed: number; discarded: number }
+    > = {};
     for (const row of rows) {
       if (!result[row.queueName]) {
-        result[row.queueName] = { failed: 0, replayed: 0, discarded: 0 };
+        result[row.queueName] = { failed: 0, replaying: 0, replayed: 0, discarded: 0 };
       }
       result[row.queueName][row.status] = parseInt(row.count, 10);
     }

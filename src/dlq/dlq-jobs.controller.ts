@@ -4,21 +4,28 @@ import {
   Post,
   Param,
   Query,
+  Body,
   UseGuards,
   Req,
   ParseUUIDPipe,
   ParseIntPipe,
+  ParseBoolPipe,
   DefaultValuePipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery, ApiParam } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery, ApiParam, ApiBody } from '@nestjs/swagger';
 import { API_BEARER_AUTH_SCHEME } from '../common/constants/swagger.constants';
 import { Request } from 'express';
 import { DlqService, DlqListOptions } from './dlq.service';
 import { DlqJobStatus } from './dlq-job.entity';
+import { ReplayDlqDto } from './dto/replay-dlq.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../auth/entities/user.entity';
+
+type DlqActorRequest = Request & {
+  user?: { email?: string; userId?: string; id?: string };
+};
 
 @ApiTags('dlq/jobs')
 @ApiBearerAuth(API_BEARER_AUTH_SCHEME)
@@ -54,8 +61,22 @@ export class DlqJobsController {
   @Post('jobs/:id/replay')
   @ApiOperation({ summary: 'Manually replay a DLQ job back into its queue' })
   @ApiParam({ name: 'id', type: String })
-  replayJob(@Param('id', ParseUUIDPipe) id: string, @Req() req: Request) {
-    const actor = (req as any).user?.email ?? (req as any).user?.id ?? 'unknown';
-    return this.dlqService.replay(id, actor);
+  @ApiQuery({
+    name: 'force',
+    required: false,
+    type: Boolean,
+    description: 'Set to true to force replay of an already-replayed entry',
+  })
+  @ApiBody({ type: ReplayDlqDto, required: false })
+  replayJob(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('force', new DefaultValuePipe(false), ParseBoolPipe) forceQuery = false,
+    @Body() body?: ReplayDlqDto,
+    @Req() req?: DlqActorRequest,
+  ) {
+    const user = req?.user;
+    const actor = user?.email ?? user?.userId ?? user?.id ?? 'unknown';
+    const force = forceQuery || Boolean(body?.force);
+    return this.dlqService.replay(id, actor, force);
   }
 }
