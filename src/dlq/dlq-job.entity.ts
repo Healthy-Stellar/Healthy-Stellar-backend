@@ -9,6 +9,7 @@ import {
 
 export enum DlqJobStatus {
   FAILED = 'failed',
+  REPLAYING = 'replaying',
   REPLAYED = 'replayed',
   DISCARDED = 'discarded',
 }
