@@ -18,6 +18,7 @@ export class MedicalRecordsValidatedController {
     private auditService: MedicalOperationAuditService,
   ) {}
 
+  
   @Post()
   async createMedicalRecord(
     @Body(MedicalDataValidationPipe)
