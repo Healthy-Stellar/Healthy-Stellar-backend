@@ -11,24 +11,6 @@ import {
   IsInt,
   Min,
   IsIn,
-} from 'class-validator';
-import { Type } from 'class-transformer';
-import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
-import { TreatmentPlanStatus, ProcedureStatus } from '../../common/enums';
-
-import {
-  IsUUID,
-  IsEnum,
-  IsOptional,
-  IsString,
-  IsArray,
-  IsDateString,
-  IsObject,
-  ValidateNested,
-  MaxLength,
-  IsInt,
-  Min,
-  IsIn,
   IsNotEmpty,
   ArrayMaxSize,
 } from 'class-validator';
