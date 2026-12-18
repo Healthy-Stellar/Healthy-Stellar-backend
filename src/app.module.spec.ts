@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { INestApplication } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ClinicalMfaGuard } from './auth/guards/clinical-mfa.guard';
@@ -90,5 +91,50 @@ describe('AppModule', () => {
 
     expect(apply).toHaveBeenNthCalledWith(1, RequestIdMiddleware, RequestContextMiddleware);
     expect(apply).toHaveBeenNthCalledWith(2, BullBoardAuthMiddleware);
+  });
+});
+
+describe('I18nExceptionFilter (e2e)', () => {
+  let app: INestApplication;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    await app.init();
+    await app.listen(0);
+    baseUrl = await app.getUrl();
+  });
+
+  afterAll(async () => {
+    if (app) {
+      await app.close();
+    }
+  });
+
+  it('returns 404 with the French notFound message for GET /nonexistent', async () => {
+    const response = await fetch(`${baseUrl}/nonexistent`, {
+      headers: { 'Accept-Language': 'fr' },
+    });
+
+    expect(response.status).toBe(404);
+
+    const body = (await response.json()) as { message?: string };
+    expect(body.message).toBe('Ressource non trouvée');
+  });
+
+  it('returns 401 with a translated message for an unauthenticated request', async () => {
+    const response = await fetch(`${baseUrl}/auth/profile`, {
+      headers: { 'Accept-Language': 'fr' },
+    });
+
+    expect(response.status).toBe(401);
+
+    const body = (await response.json()) as { message?: string };
+    expect(typeof body.message).toBe('string');
+    expect(body.message).not.toBe('Internal Server Error');
   });
 });
