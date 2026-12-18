@@ -5,8 +5,24 @@ import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
 import { DrugInteraction } from '../entities/drug-interaction.entity';
+import {
+  ScreenableMedication,
+  classesForMedication,
+  classLabel,
+  medicationNames,
+} from '../clinical/drug-classes';
 
 // ─── Public types ─────────────────────────────────────────────────────────────
+
+export interface DuplicateTherapyFinding {
+  type: 'DUPLICATE_THERAPY';
+  severity: 'moderate';
+  therapeuticClass: string;
+  therapeuticClassLabel: string;
+  medications: string[];
+  description: string;
+  recommendation: string;
+}
 
 export interface InteractionWarning {
   drug1Id: string;
@@ -87,6 +103,43 @@ export class DrugInteractionService {
     ) as InteractionCheck['highestSeverity'];
 
     return { hasInteractions: warnings.length > 0, warnings, highestSeverity };
+  }
+
+  /**
+   * Duplicate-therapy screen: flags every therapeutic class represented by two
+   * or more distinct medications in the list (e.g. lisinopril + enalapril).
+   * The same drug listed twice is not a duplicate therapy.
+   */
+  checkDuplicateTherapy(medications: ScreenableMedication[]): DuplicateTherapyFinding[] {
+    const byClass = new Map<string, Map<string, string>>();
+
+    for (const medication of medications ?? []) {
+      if (!medication || typeof medication.name !== 'string' || !medication.name.trim()) continue;
+
+      const identity = medicationNames(medication)[0];
+      for (const classKey of classesForMedication(medication)) {
+        const members = byClass.get(classKey) ?? new Map<string, string>();
+        if (!members.has(identity)) members.set(identity, medication.name);
+        byClass.set(classKey, members);
+      }
+    }
+
+    const findings: DuplicateTherapyFinding[] = [];
+    for (const [classKey, members] of byClass) {
+      if (members.size < 2) continue;
+      const names = [...members.values()];
+      const label = classLabel(classKey);
+      findings.push({
+        type: 'DUPLICATE_THERAPY',
+        severity: 'moderate',
+        therapeuticClass: classKey,
+        therapeuticClassLabel: label,
+        medications: names,
+        description: `Multiple ${label} prescribed together: ${names.join(', ')}`,
+        recommendation: 'Review for duplicate therapy. Verify with prescriber if intentional.',
+      });
+    }
+    return findings;
   }
 
   async getInteractionsBetween(drug1Id: string, drug2Id: string): Promise<DrugInteraction[]> {
