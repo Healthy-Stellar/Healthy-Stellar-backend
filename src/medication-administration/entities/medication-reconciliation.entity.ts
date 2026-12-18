@@ -5,8 +5,24 @@ import {
   CreateDateColumn,
   UpdateDateColumn,
   Index,
+  ValueTransformer,
 } from 'typeorm';
 import { BaseAuditEntity } from '../../common/entities/base-audit.entity';
+
+/** Postgres returns numeric columns as strings; expose them as numbers. */
+const numericTransformer: ValueTransformer = {
+  to: (value?: number | null) => value,
+  from: (value?: string | number | null) =>
+    value === null || value === undefined ? null : Number(value),
+};
+
+/** How the stored renal function value was measured. */
+export enum RenalFunctionMeasure {
+  /** Estimated GFR, mL/min/1.73m² */
+  EGFR = 'egfr',
+  /** Creatinine clearance (Cockcroft-Gault), mL/min */
+  CRCL = 'crcl',
+}
 
 export enum ReconciliationType {
   ADMISSION = 'admission',
@@ -37,6 +53,11 @@ export enum MedicationAction {
 export class MedicationReconciliation extends BaseAuditEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  /** Owning tenant (organization). Rows with NULL tenant are legacy and excluded from tenant-scoped stats. */
+  @Column({ name: 'tenant_id', type: 'varchar', nullable: true })
+  @Index('IDX_medication_reconciliations_tenant_id')
+  tenantId: string | null;
 
   @Column({ name: 'patient_id', type: 'uuid' })
   @Index()
@@ -110,6 +131,61 @@ export class MedicationReconciliation extends BaseAuditEntity {
 
   @Column({ name: 'hepatic_dosing_checked', type: 'boolean', default: false })
   hepaticDosingChecked: boolean;
+
+  /**
+   * Allergies documented during reconciliation. NULL = not yet recorded;
+   * an empty array = no known drug allergies (NKDA).
+   */
+  @Column({ name: 'patient_allergies', type: 'json', nullable: true })
+  patientAllergies: string[] | null;
+
+  @Column({ name: 'allergy_findings', type: 'json', nullable: true })
+  allergyFindings: any[] | null;
+
+  @Column({ name: 'drug_interaction_findings', type: 'json', nullable: true })
+  drugInteractionFindings: any[] | null;
+
+  @Column({ name: 'duplicate_therapy_findings', type: 'json', nullable: true })
+  duplicateTherapyFindings: any[] | null;
+
+  @Column({ name: 'renal_dosing_findings', type: 'json', nullable: true })
+  renalDosingFindings: any[] | null;
+
+  @Column({ name: 'hepatic_dosing_findings', type: 'json', nullable: true })
+  hepaticDosingFindings: any[] | null;
+
+  /** Renal function (eGFR in mL/min/1.73m² or CrCl in mL/min, see renalFunctionMeasure). */
+  @Column({
+    name: 'renal_function',
+    type: 'decimal',
+    precision: 6,
+    scale: 2,
+    nullable: true,
+    transformer: numericTransformer,
+  })
+  renalFunction: number | null;
+
+  @Column({
+    name: 'renal_function_measure',
+    type: 'varchar',
+    length: 10,
+    nullable: true,
+  })
+  renalFunctionMeasure: RenalFunctionMeasure | null;
+
+  /**
+   * Hepatic function as a percentage of normal (lower = more impaired),
+   * compared against each medication's `hepaticThreshold`.
+   */
+  @Column({
+    name: 'hepatic_function',
+    type: 'decimal',
+    precision: 6,
+    scale: 2,
+    nullable: true,
+    transformer: numericTransformer,
+  })
+  hepaticFunction: number | null;
 
   @Column({ name: 'reconciliation_notes', type: 'text', nullable: true })
   reconciliationNotes: string;

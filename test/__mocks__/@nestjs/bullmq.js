@@ -3,9 +3,13 @@
  * @nestjs/bullmq is not installed; this mock satisfies imports in unit tests.
  */
 
-const getQueueToken = (name) => `BullQueue_${name}`;
+const { Inject } = require('@nestjs/common');
 
-const InjectQueue = (name) => () => undefined;
+const getQueueToken = (name) => `BullQueue_${name ?? 'default'}`;
+
+// Inject by the same token getQueueToken() produces, so test modules can
+// provide queues with `{ provide: getQueueToken(name), useValue: mockQueue }`.
+const InjectQueue = (name) => Inject(getQueueToken(name));
 
 const Processor = (queueName) => (target) => target;
 

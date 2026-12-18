@@ -5,6 +5,26 @@ import { SafetyAlert } from '../entities/safety-alert.entity';
 import { Prescription } from '../entities/prescription.entity';
 import { Drug } from '../entities/drug.entity';
 import { DrugInteractionService } from './drug-interaction.service';
+import {
+  ScreenableMedication,
+  classesForAllergen,
+  classesForMedication,
+  classLabel,
+  crossSensitiveClasses,
+  medicationMatchesAllergenName,
+} from '../clinical/drug-classes';
+
+export interface AllergyAlert {
+  type: 'ALLERGY';
+  /** critical: same drug or same class; moderate: known cross-sensitivity. */
+  severity: 'critical' | 'moderate';
+  matchType: 'direct' | 'class' | 'cross-sensitivity';
+  allergen: string;
+  medication: string;
+  drugClass?: string;
+  description: string;
+  recommendation: string;
+}
 
 @Injectable()
 export class SafetyAlertService {
@@ -15,6 +35,75 @@ export class SafetyAlertService {
     private drugRepository: Repository<Drug>,
     private drugInteractionService: DrugInteractionService,
   ) {}
+
+  /**
+   * Screen medications against a patient's documented allergies.
+   *
+   * Raises at most one alert per (allergen, medication) pair, at the most
+   * severe match found:
+   *  - direct: the medication is the allergen ("amoxicillin" vs "Amoxicillin 500 mg")
+   *  - class: same therapeutic class ("penicillin" allergy vs amoxicillin)
+   *  - cross-sensitivity: related class ("penicillin" allergy vs cephalexin)
+   */
+  checkAllergies(patientAllergies: string[], medications: ScreenableMedication[]): AllergyAlert[] {
+    const allergens = (patientAllergies ?? [])
+      .filter((a): a is string => typeof a === 'string')
+      .map((a) => a.trim())
+      .filter((a) => a.length > 0);
+    const alerts: AllergyAlert[] = [];
+
+    for (const allergen of allergens) {
+      const allergenClasses = classesForAllergen(allergen);
+      const relatedClasses = crossSensitiveClasses(allergenClasses);
+
+      for (const medication of medications ?? []) {
+        if (!medication || typeof medication.name !== 'string' || !medication.name.trim()) continue;
+
+        const medicationClasses = classesForMedication(medication);
+        const sharedClass = [...allergenClasses].find((c) => medicationClasses.has(c));
+        const relatedClass = [...relatedClasses].find(
+          (c) => medicationClasses.has(c) && !allergenClasses.has(c),
+        );
+
+        if (medicationMatchesAllergenName(medication, allergen)) {
+          alerts.push({
+            type: 'ALLERGY',
+            severity: 'critical',
+            matchType: 'direct',
+            allergen,
+            medication: medication.name,
+            description: `Patient has a documented allergy to ${allergen}; ${medication.name} contains it`,
+            recommendation: 'Do not administer. Contact prescriber immediately.',
+          });
+        } else if (sharedClass) {
+          alerts.push({
+            type: 'ALLERGY',
+            severity: 'critical',
+            matchType: 'class',
+            allergen,
+            medication: medication.name,
+            drugClass: sharedClass,
+            description: `Patient has a documented allergy to ${allergen}; ${medication.name} belongs to the same class (${classLabel(sharedClass)})`,
+            recommendation: 'Do not administer. Contact prescriber for an alternative agent.',
+          });
+        } else if (relatedClass) {
+          alerts.push({
+            type: 'ALLERGY',
+            severity: 'moderate',
+            matchType: 'cross-sensitivity',
+            allergen,
+            medication: medication.name,
+            drugClass: relatedClass,
+            description: `Patient has a documented allergy to ${allergen}; ${medication.name} (${classLabel(relatedClass)}) has known cross-sensitivity`,
+            recommendation:
+              'Verify the nature of the reaction with the patient and prescriber before administering.',
+          });
+        }
+      }
+    }
+
+    return alerts;
+  }
 
   async generateAlertsForPrescription(prescription: Prescription): Promise<SafetyAlert[]> {
     const alerts: SafetyAlert[] = [];
@@ -36,61 +125,42 @@ export class SafetyAlertService {
       }
     }
 
-    // Check allergies
+    const drugs = drugIds.length
+      ? await this.drugRepository.find({ where: { id: In(drugIds) } })
+      : [];
+    const medications: ScreenableMedication[] = drugs.map((drug) => ({
+      name: drug.name,
+      genericName: drug.genericName,
+      drugId: drug.id,
+    }));
+
+    // Check allergies (including same-class and cross-sensitivity matches)
     if (prescription.patientAllergies && prescription.patientAllergies.length > 0) {
-      for (const item of prescription.items) {
-        const drug = await this.drugRepository.findOne({ where: { id: item.drugId } });
-        if (!drug) continue;
-
-        // Simple allergy check - in production, this would be more sophisticated
-        const allergyMatch = prescription.patientAllergies.some(
-          (allergy) =>
-            drug.genericName.toLowerCase().includes(allergy.toLowerCase()) ||
-            drug.name.toLowerCase().includes(allergy.toLowerCase()),
-        );
-
-        if (allergyMatch) {
-          const alert = this.alertRepository.create({
+      for (const allergy of this.checkAllergies(prescription.patientAllergies, medications)) {
+        alerts.push(
+          this.alertRepository.create({
             prescriptionId: prescription.id,
             alertType: 'allergy',
-            severity: 'critical',
-            message: `Patient has documented allergy to ${drug.genericName}`,
-            recommendation: 'Do not dispense. Contact prescriber immediately.',
-          });
-          alerts.push(alert);
-        }
+            severity: allergy.severity,
+            message: allergy.description,
+            recommendation: allergy.recommendation,
+          }),
+        );
       }
     }
 
     // Check for duplicate therapy (same therapeutic class)
-    const drugs = await this.drugRepository.find({
-      where: { id: In(drugIds) },
-    });
-
-    const therapeuticClassMap = new Map<string, Drug[]>();
-    drugs.forEach((drug) => {
-      if (drug.therapeuticClasses) {
-        drug.therapeuticClasses.forEach((tc) => {
-          if (!therapeuticClassMap.has(tc)) {
-            therapeuticClassMap.set(tc, []);
-          }
-          therapeuticClassMap.get(tc).push(drug);
-        });
-      }
-    });
-
-    therapeuticClassMap.forEach((drugsInClass, therapeuticClass) => {
-      if (drugsInClass.length > 1) {
-        const alert = this.alertRepository.create({
+    for (const duplicate of this.drugInteractionService.checkDuplicateTherapy(medications)) {
+      alerts.push(
+        this.alertRepository.create({
           prescriptionId: prescription.id,
           alertType: 'duplicate-therapy',
-          severity: 'moderate',
-          message: `Multiple drugs from therapeutic class "${therapeuticClass}" prescribed: ${drugsInClass.map((d) => d.genericName).join(', ')}`,
-          recommendation: 'Review for duplicate therapy. Verify with prescriber if intentional.',
-        });
-        alerts.push(alert);
-      }
-    });
+          severity: duplicate.severity,
+          message: duplicate.description,
+          recommendation: duplicate.recommendation,
+        }),
+      );
+    }
 
     // Save all alerts
     if (alerts.length > 0) {

@@ -18,6 +18,8 @@ import { MissedDoseService } from './services/missed-dose.service';
 import { AlertService } from './services/alert.service';
 import { MissedDoseDetectionTask } from './tasks/missed-dose-detection.task';
 import { NotificationsModule } from '../notifications/notifications.module';
+// Provides DrugInteractionService / SafetyAlertService used by ReconciliationService
+import { PharmacyModule } from '../pharmacy/pharmacy.module';
 
 @Module({
   imports: [
@@ -30,6 +32,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
       BarcodeVerification,
     ]),
     NotificationsModule,
+    PharmacyModule,
   ],
   controllers: [
     MarController,

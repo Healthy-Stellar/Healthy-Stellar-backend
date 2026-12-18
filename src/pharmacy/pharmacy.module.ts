@@ -12,6 +12,7 @@ import { DrugInteraction } from './entities/drug-interaction.entity';
 import { DrugRecall } from './entities/drug-recall.entity';
 import { RecallImpactReport } from './entities/recall-impact-report.entity';
 import { PharmacyInventory } from './entities/pharmacy-inventory.entity';
+import { SafetyAlert } from './entities/safety-alert.entity';
 
 // Controllers
 import { PharmacyController } from './controllers/pharmacy.controller';
@@ -24,9 +25,7 @@ import { DrugInteractionService } from './services/drug-interaction.service';
 import { DrugRecallService } from './services/drug-recall.service';
 import { RecallNotificationService } from './services/recall-notification.service';
 import { PharmacyInventoryService } from './services/pharmacy-inventory.service';
-
-// Guards
-import { CdsHooksAuthGuard } from './guards/cds-hooks-auth.guard';
+import { SafetyAlertService } from './services/safety-alert.service';
 
 // External module required by RecallNotificationService
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -40,6 +39,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
       DrugRecall,
       RecallImpactReport,
       PharmacyInventory,
+      SafetyAlert,
     ]),
     HttpModule,
     NotificationsModule,
@@ -51,13 +51,15 @@ import { NotificationsModule } from '../notifications/notifications.module';
     DrugRecallService,
     RecallNotificationService,
     PharmacyInventoryService,
-    CdsHooksAuthGuard,
+    SafetyAlertService,
   ],
   exports: [
     PharmacyService,
     DrugInteractionService,
     DrugRecallService,
     RecallNotificationService,
+    PharmacyInventoryService,
+    SafetyAlertService,
   ],
 })
 export class PharmacyModule { }

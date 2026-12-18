@@ -95,6 +95,7 @@ describe('RecallNotificationService', () => {
   const mockRecallRepo = { update: jest.fn() };
   const mockNotificationsService = {
     sendPatientEmailNotification: jest.fn().mockResolvedValue(undefined),
+    sendProviderEmailNotification: jest.fn().mockResolvedValue(undefined),
   };
 
   /** Wire up a query-builder chain that returns the given prescriptions */
@@ -131,6 +132,7 @@ describe('RecallNotificationService', () => {
 
     expect(mockImpactRepo.save).not.toHaveBeenCalled();
     expect(mockNotificationsService.sendPatientEmailNotification).not.toHaveBeenCalled();
+    expect(mockNotificationsService.sendProviderEmailNotification).not.toHaveBeenCalled();
   });
 
   // ── Happy path ───────────────────────────────────────────────────────────
@@ -156,8 +158,8 @@ describe('RecallNotificationService', () => {
       expect.stringContaining('REC-001'),
     );
 
-    // Prescriber notified
-    expect(mockNotificationsService.sendPatientEmailNotification).toHaveBeenCalledWith(
+    // Prescriber notified on the provider channel
+    expect(mockNotificationsService.sendProviderEmailNotification).toHaveBeenCalledWith(
       'provider-1',
       expect.stringContaining('HIGH PRIORITY'),
       expect.stringContaining('patient-1'),
@@ -184,6 +186,7 @@ describe('RecallNotificationService', () => {
     expect(mockImpactRepo.save).not.toHaveBeenCalled();
     // Both notifications already SENT — no email calls expected
     expect(mockNotificationsService.sendPatientEmailNotification).not.toHaveBeenCalled();
+    expect(mockNotificationsService.sendProviderEmailNotification).not.toHaveBeenCalled();
   });
 
   // ── Notification failure recorded ────────────────────────────────────────
@@ -197,9 +200,9 @@ describe('RecallNotificationService', () => {
     mockImpactRepo.update.mockResolvedValue(undefined);
     mockRecallRepo.update.mockResolvedValue(undefined);
 
-    mockNotificationsService.sendPatientEmailNotification
-      .mockRejectedValueOnce(new Error('SMTP timeout')) // patient fails
-      .mockResolvedValueOnce(undefined);                // prescriber succeeds
+    mockNotificationsService.sendPatientEmailNotification.mockRejectedValueOnce(
+      new Error('SMTP timeout'), // patient fails; prescriber (provider channel) succeeds
+    );
 
     await service.notifyAffectedParties(makeRecall());
 
@@ -228,9 +231,8 @@ describe('RecallNotificationService', () => {
 
     await service.notifyAffectedParties(makeRecall());
 
-    const calls = mockNotificationsService.sendPatientEmailNotification.mock.calls;
-    const patientCalls = calls.filter(([, subj]) => String(subj).includes('URGENT'));
-    const prescriberCalls = calls.filter(([, subj]) => String(subj).includes('HIGH PRIORITY'));
+    const patientCalls = mockNotificationsService.sendPatientEmailNotification.mock.calls;
+    const prescriberCalls = mockNotificationsService.sendProviderEmailNotification.mock.calls;
 
     // 2 separate patient notifications
     expect(patientCalls).toHaveLength(2);
@@ -241,5 +243,48 @@ describe('RecallNotificationService', () => {
     expect(prescriberCalls[0][2]).toContain('p-2');
     // affectedPatientsCount = 2
     expect(mockRecallRepo.update).toHaveBeenCalledWith('recall-1', { affectedPatientsCount: 2 });
+  });
+  // ── Prescriber of record ─────────────────────────────────────────────────
+
+  it('addresses the prescriber by prescriberId, falling back to providerId', async () => {
+    const rx = makePrescription({ prescriberId: 'doctor-7', providerId: 'legacy-provider' });
+    let n = 0;
+    mockImpactRepo.findOne.mockResolvedValue(null);
+    mockImpactRepo.create.mockImplementation((d) => ({ id: `r-${++n}`, ...d }));
+    mockImpactRepo.save.mockImplementation((r) => Promise.resolve(r));
+
+    await service.notifyAffectedParties(makeRecall(), { prescriptions: [rx] });
+
+    expect(mockPrescriptionRepo.createQueryBuilder).not.toHaveBeenCalled();
+    expect(mockImpactRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({ prescriberId: 'doctor-7' }),
+    );
+    expect(mockNotificationsService.sendProviderEmailNotification).toHaveBeenCalledWith(
+      'doctor-7',
+      expect.any(String),
+      expect.any(String),
+    );
+  });
+
+  // ── Patient notification opt-out ─────────────────────────────────────────
+
+  it('still notifies prescribers but skips patients when notifyPatients=false', async () => {
+    stubQb([makePrescription()]);
+    let n = 0;
+    mockImpactRepo.findOne.mockResolvedValue(null);
+    mockImpactRepo.create.mockImplementation((d) => ({ id: `r-${++n}`, ...d }));
+    mockImpactRepo.save.mockImplementation((r) => Promise.resolve(r));
+
+    await service.notifyAffectedParties(makeRecall(), { notifyPatients: false });
+
+    expect(mockNotificationsService.sendPatientEmailNotification).not.toHaveBeenCalled();
+    expect(mockImpactRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({ patientNotificationStatus: NotificationStatus.SKIPPED }),
+    );
+    expect(mockNotificationsService.sendProviderEmailNotification).toHaveBeenCalledWith(
+      'provider-1',
+      expect.stringContaining('HIGH PRIORITY'),
+      expect.stringContaining('patient-1'),
+    );
   });
 });
