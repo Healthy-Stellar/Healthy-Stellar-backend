@@ -7,6 +7,7 @@ import {
   DeleteDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { User } from './user.entity';
 
@@ -26,6 +27,14 @@ export class ApiKey {
 
   @Column({ type: 'text' })
   description: string;
+
+  /**
+   * Tenant (organization) that owns this key. Admin endpoints only list and
+   * manage keys of the caller's tenant; legacy rows are NULL and are hidden.
+   */
+  @Index('IDX_api_keys_tenant_id')
+  @Column({ type: 'varchar', nullable: true, name: 'tenant_id' })
+  tenantId: string | null;
 
   @Column({ type: 'varchar', length: 64, unique: true, name: 'key_hash' })
   keyHash: string; // SHA-256 hash of the actual key
