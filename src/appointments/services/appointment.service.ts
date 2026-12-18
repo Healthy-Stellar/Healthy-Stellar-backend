@@ -233,7 +233,7 @@ export class AppointmentService {
         // (a) the same provider OR (b) the same physical room.
         const overlapping = await transactionalEntityManager
           .createQueryBuilder(Appointment, 'appt')
-          .useLock('pessimistic_write')
+          .setLock('pessimistic_write')
           .where('appt.status NOT IN (:...cancelledStatuses)', {
             cancelledStatuses: [AppointmentStatus.CANCELLED, AppointmentStatus.RESCHEDULED],
           })

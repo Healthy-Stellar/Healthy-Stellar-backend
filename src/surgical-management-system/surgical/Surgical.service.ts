@@ -550,7 +550,7 @@ export class SurgicalService {
         // Check availability within the transaction (pessimistic read to ensure consistency)
         const conflictingBookings = await transactionalEntityManager
           .createQueryBuilder(RoomBooking, 'booking')
-          .useLock('pessimistic_write')
+          .setLock('pessimistic_write')
           .where('booking.operatingRoomId = :roomId', { roomId: dto.operatingRoomId })
           .andWhere('(booking.startTime < :endTime AND booking.endTime > :startTime)', {
             startTime: dto.startTime,
