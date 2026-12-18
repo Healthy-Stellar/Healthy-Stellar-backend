@@ -16,7 +16,7 @@ export class HospitalRegistryController {
   constructor(private readonly service: HospitalRegistryService) {}
 
   @Post()
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @Roles(UserRole.SUPER_ADMIN)
   create(@Body() dto: CreateHospitalRegistryDto, @Req() req: any) {
     return this.service.create(dto, req.user?.userId ?? 'system');
   }
@@ -42,12 +42,12 @@ export class HospitalRegistryController {
   @Put(':id')
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   update(@Param('id') id: string, @Body() dto: UpdateHospitalRegistryDto, @Req() req: any) {
-    return this.service.update(id, dto, req.user?.userId ?? 'system');
+    return this.service.update(id, dto, req.user?.userId ?? 'system', req.user);
   }
 
   @Delete(':id')
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   remove(@Param('id') id: string, @Req() req: any) {
-    return this.service.remove(id, req.user?.userId ?? 'system');
+    return this.service.remove(id, req.user?.userId ?? 'system', req.user);
   }
 }

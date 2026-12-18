@@ -62,7 +62,7 @@ export class PatientsController {
   @Get(':id')
   @UseGuards(JwtAuthGuard, PatientPrivacyGuard, GeoRestrictionGuard)
   @ApiOperation({ summary: 'Get patient by ID' })
-  async getPatientById(@Param('id') id: string) {
+  async getPatientById(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.patientsService.findById(id);
   }
 
@@ -93,7 +93,11 @@ export class PatientsController {
   @ApiParam({ name: 'address', description: 'Patient ID (Stellar address)' })
   @ApiResponse({ status: 200, description: 'Geo-restrictions updated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
-  async setGeoRestrictions(@Param('address') address: string, @Body() dto: SetGeoRestrictionsDto) {
+  async setGeoRestrictions(
+    @Param('address') address: string,
+    @Body() dto: SetGeoRestrictionsDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
     return this.patientsService.setGeoRestrictions(address, dto.allowedCountries);
   }
 
@@ -154,7 +158,11 @@ export class PatientsController {
    */
   @Patch(':address/profile')
   @UseGuards(JwtAuthGuard, PatientOwnerGuard)
-  async updateProfile(@Param('address') address: string, @Body() dto: UpdatePatientProfileDto) {
+  async updateProfile(
+    @Param('address') address: string,
+    @Body() dto: UpdatePatientProfileDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
     return this.patientsService.updateProfile(address, dto);
   }
 
@@ -175,6 +183,7 @@ export class PatientsController {
   async getTimeline(
     @Param('address') address: string,
     @Query() query: PatientTimelineDto,
+    @CurrentUser() user: JwtPayload,
   ): Promise<PatientTimelineResponse> {
     return this.timelineService.getTimeline(address, query.page || 1, query.limit || 20);
   }
@@ -211,6 +220,7 @@ export class PatientsController {
   async uploadPatientPhoto(
     @Param('id') patientId: string,
     @UploadedFile() file: Express.Multer.File,
+    @CurrentUser() user: JwtPayload,
   ) {
     if (!file) {
       throw new BadRequestException('Image file is required');

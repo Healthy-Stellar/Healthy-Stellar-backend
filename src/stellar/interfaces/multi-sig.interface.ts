@@ -1,3 +1,5 @@
+import { IsEnum, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+
 export enum MultiSigTransactionStatus {
   PENDING_SIGNATURES = 'PENDING_SIGNATURES',
   APPROVED = 'APPROVED',
@@ -21,13 +23,29 @@ export interface SignerEntry {
 }
 
 export class CreateMultiSigPaymentDto {
+  @IsString()
+  @IsNotEmpty()
   destination: string;
+
+  @IsString()
+  @IsNotEmpty()
   amount: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(12)
   asset?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(28)
   memo?: string;
 }
 
 export class ApproveRejectDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
   reason?: string;
 }
 
