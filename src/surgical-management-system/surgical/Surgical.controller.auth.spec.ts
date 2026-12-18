@@ -7,8 +7,8 @@ import { SessionManagementService } from '../../auth/services/session-management
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { UserRole } from '../../auth/entities/user.entity';
-import { SurgicalController } from './surgical.controller';
-import { SurgicalService } from './surgical.service';
+import { SurgicalController } from './Surgical.controller';
+import { SurgicalService } from './Surgical.service';
 
 describe('SurgicalController auth — POST /surgical/cases/:id/checklist', () => {
   let app: INestApplication;
@@ -61,7 +61,10 @@ describe('SurgicalController auth — POST /surgical/cases/:id/checklist', () =>
     mockSurgicalService.submitChecklist.mockClear();
   });
 
-  const payload = { items: [{ label: 'Patient identity confirmed', completed: true }] };
+  const payload = {
+    phase: 'SIGN_IN',
+    items: [{ label: 'Patient identity confirmed', completed: true }],
+  };
 
   it('returns 401 when no token is provided', async () => {
     await request(app.getHttpServer())
@@ -103,6 +106,7 @@ describe('SurgicalController auth — POST /surgical/cases/:id/checklist', () =>
       'case-1',
       payload,
       'nurse-1',
+      undefined,
     );
   });
 
@@ -123,6 +127,7 @@ describe('SurgicalController auth — POST /surgical/cases/:id/checklist', () =>
       'case-1',
       payload,
       'surgeon-1',
+      undefined,
     );
   });
 

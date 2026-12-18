@@ -9,6 +9,7 @@ import {
   UseInterceptors,
   BadRequestException,
   ForbiddenException,
+  UnauthorizedException,
   Req,
   Res,
   UseGuards,
@@ -247,8 +248,8 @@ export class RecordsController {
     if (!file) {
       throw new BadRequestException('Encrypted record file is required');
     }
-    const ownerId = req.user?.userId;
-    return this.recordVersionService.amendRecord(id, dto, file.buffer, ownerId);
+    // RecordVersionService.amend enforces that only the record owner may amend.
+    return this.recordVersionService.amend(id, dto, file.buffer, this.requesterId(req));
   }
 
   @Get(':id/versions')
@@ -304,10 +305,17 @@ export class RecordsController {
     @Req() req: any,
     @Res() res: Response,
   ): Promise<void> {
-    const userId = req.user?.userId;
-    const { stream, filename, mimeType } = await this.recordDownloadService.download(id, userId);
-    res.setHeader('Content-Type', mimeType);
+    const { stream, filename, contentType } = await this.recordDownloadService.download(
+      id,
+      this.requesterId(req),
+      req.ip || 'unknown',
+      req.headers?.['user-agent'] || 'unknown',
+    );
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    // Decrypted PHI must never be kept by browsers or intermediary caches.
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     stream.pipe(res);
   }
 
@@ -331,8 +339,7 @@ export class RecordsController {
     if (!file) {
       throw new BadRequestException('Attachment file is required');
     }
-    const uploaderId = req.user?.userId;
-    return this.recordAttachmentUploadService.upload(id, dto, file.buffer, uploaderId);
+    return this.recordAttachmentUploadService.uploadAttachment(id, file, this.requesterId(req));
   }
 
   @Get(':id/related')

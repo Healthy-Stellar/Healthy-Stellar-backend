@@ -13,7 +13,7 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { SurgicalService } from './surgical.service';
+import { SurgicalService } from './Surgical.service';
 import { SurgicalInstrumentService } from './surgical-instrument.service';
 import {
   CreateSurgicalCaseDto,
@@ -35,6 +35,7 @@ import {
   UpdateSurgicalOutcomeDto,
   ScheduleQueryDto,
   QualityMetricsQueryDto,
+  SubmitSurgicalChecklistDto,
   CreateInstrumentDto,
   UpdateInstrumentDto,
   AssignInstrumentSetDto,
@@ -98,7 +99,12 @@ export class SurgicalController {
     @Body() dto: SubmitSurgicalChecklistDto,
     @Req() req: any,
   ) {
-    return this.surgicalService.submitChecklist(id, dto, req.user.userId);
+    return this.surgicalService.submitChecklist(
+      id,
+      dto,
+      req.user.userId,
+      req.user.organizationId ?? req.user.tenantId,
+    );
   }
 
   @Get('cases/:id/checklist')
@@ -267,14 +273,14 @@ export class SurgicalController {
   @Post('operative-notes')
   @HttpCode(HttpStatus.CREATED)
   @Roles(UserRole.SURGEON, UserRole.NURSE, UserRole.ADMIN)
-  async createOperativeNote(@Body() dto: CreateOperativeNoteDto, @Req() req: any) {
-    return this.surgicalService.createOperativeNote(dto, req.user.userId);
+  async createOperativeNote(@Body() dto: CreateOperativeNoteDto) {
+    return this.surgicalService.createOperativeNote(dto);
   }
 
   @Post('operative-notes/sign')
   @Roles(UserRole.SURGEON, UserRole.ADMIN)
-  async signOperativeNote(@Body() dto: SignOperativeNoteDto, @Req() req: any) {
-    return this.surgicalService.signOperativeNote(dto, req.user.userId);
+  async signOperativeNote(@Body() dto: SignOperativeNoteDto) {
+    return this.surgicalService.signOperativeNote(dto);
   }
 
   @Get('cases/:caseId/operative-notes')

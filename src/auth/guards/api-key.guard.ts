@@ -54,7 +54,9 @@ export class ApiKeyGuard implements CanActivate {
 
     // Attach API key info to request
     request.apiKey = validatedKey;
-    request.user = { type: 'api_key', apiKey: validatedKey };
+    // Expose the key's tenant the same way JWT principals do, so downstream
+    // tenant-scoped handlers work for machine clients too.
+    request.user = { type: 'api_key', apiKey: validatedKey, tenantId: validatedKey.tenantId ?? undefined };
 
     return true;
   }
