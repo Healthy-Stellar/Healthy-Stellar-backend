@@ -176,6 +176,74 @@ export class SurgicalCase {
   updatedAt: Date;
 }
 
+/**
+ * Phases of the WHO Surgical Safety Checklist.
+ *  - SIGN_IN:  before induction of anaesthesia
+ *  - TIME_OUT: before skin incision
+ *  - SIGN_OUT: before the patient leaves the operating room
+ */
+export enum SurgicalChecklistPhase {
+  SIGN_IN = 'SIGN_IN',
+  TIME_OUT = 'TIME_OUT',
+  SIGN_OUT = 'SIGN_OUT',
+}
+
+/** Phases that must be complete before `startSurgery` (i.e. before incision). */
+export const PRE_INCISION_CHECKLIST_PHASES: readonly SurgicalChecklistPhase[] = [
+  SurgicalChecklistPhase.SIGN_IN,
+  SurgicalChecklistPhase.TIME_OUT,
+];
+
+/** One line of a checklist phase, stored inside `SurgicalChecklist.items` (jsonb). */
+export interface SurgicalChecklistItem {
+  id: string;
+  label: string;
+  description?: string;
+  completed: boolean;
+  completedBy?: string;
+  completedAt?: Date;
+}
+
+/** One WHO checklist phase for a surgical case; at most one row per (case, phase). */
+@Entity('surgical_checklists')
+@Index('IDX_surgical_checklists_case_phase', ['surgicalCaseId', 'phase'], { unique: true })
+export class SurgicalChecklist {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column('uuid')
+  surgicalCaseId: string;
+
+  @ManyToOne(() => SurgicalCase, (surgicalCase) => surgicalCase.checklists, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'surgicalCaseId' })
+  surgicalCase: SurgicalCase;
+
+  @Column({ type: 'enum', enum: SurgicalChecklistPhase })
+  phase: SurgicalChecklistPhase;
+
+  @Column('jsonb', { default: () => "'[]'" })
+  items: SurgicalChecklistItem[];
+
+  @Column({ default: false })
+  isComplete: boolean;
+
+  @Column({ type: 'varchar', nullable: true })
+  completedBy: string | null;
+
+  @Column('timestamp', { nullable: true })
+  completedAt: Date | null;
+
+  @Index('IDX_surgical_checklists_tenantId')
+  @Column({ type: 'varchar', nullable: true })
+  tenantId: string | null;
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}
+
 @Entity('room_bookings')
 @Index(['operatingRoomId', 'startTime', 'endTime'])
 export class RoomBooking {

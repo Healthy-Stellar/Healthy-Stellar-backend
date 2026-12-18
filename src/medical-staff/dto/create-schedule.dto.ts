@@ -1,3 +1,6 @@
+import { IsString, IsEnum, IsDateString, IsOptional } from 'class-validator';
+import { DayOfWeek } from '../entities/schedule.entity';
+
 export class CreateScheduleDto {
   @IsString()
   doctorId: string;

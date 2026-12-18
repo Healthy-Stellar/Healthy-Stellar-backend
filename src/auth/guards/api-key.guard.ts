@@ -54,7 +54,14 @@ export class ApiKeyGuard implements CanActivate {
 
     // Attach API key info to request
     request.apiKey = validatedKey;
-    request.user = { type: 'api_key', apiKey: validatedKey };
+    // The key's tenant is the principal's tenant: machine clients act only
+    // inside the tenant the key was provisioned for.
+    request.user = {
+      type: 'api_key',
+      apiKey: validatedKey,
+      tenantId: validatedKey.tenantId ?? undefined,
+      organizationId: validatedKey.tenantId ?? undefined,
+    };
 
     return true;
   }

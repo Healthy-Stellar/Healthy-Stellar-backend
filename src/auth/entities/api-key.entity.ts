@@ -7,6 +7,7 @@ import {
   DeleteDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { User } from './user.entity';
 
@@ -37,6 +38,16 @@ export class ApiKey {
     default: [],
   })
   scopes: ApiKeyScope[];
+
+  /**
+   * Tenant (organization) the key belongs to. Requests authenticated with the
+   * key act inside this tenant only. Nullable so keys created before tenant
+   * scoping remain valid; such legacy keys are excluded from tenant-scoped
+   * admin listings.
+   */
+  @Index('IDX_api_keys_tenant_id')
+  @Column({ type: 'varchar', length: 255, nullable: true, name: 'tenant_id' })
+  tenantId: string | null;
 
   @Column({ type: 'boolean', default: true, name: 'is_active' })
   isActive: boolean;

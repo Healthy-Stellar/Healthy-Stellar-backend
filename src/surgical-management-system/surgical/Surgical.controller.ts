@@ -12,8 +12,9 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseEnumPipe,
 } from '@nestjs/common';
-import { SurgicalService } from './surgical.service';
+import { SurgicalService } from './Surgical.service';
 import { SurgicalInstrumentService } from './surgical-instrument.service';
 import {
   CreateSurgicalCaseDto,
@@ -35,6 +36,7 @@ import {
   UpdateSurgicalOutcomeDto,
   ScheduleQueryDto,
   QualityMetricsQueryDto,
+  SubmitSurgicalChecklistDto,
   CreateInstrumentDto,
   UpdateInstrumentDto,
   AssignInstrumentSetDto,
@@ -42,6 +44,7 @@ import {
   RecordSterilisationDto,
   InstrumentQueryDto,
 } from './dto';
+import { SurgicalChecklistPhase } from './entities';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
@@ -98,13 +101,25 @@ export class SurgicalController {
     @Body() dto: SubmitSurgicalChecklistDto,
     @Req() req: any,
   ) {
-    return this.surgicalService.submitChecklist(id, dto, req.user.userId);
+    return this.surgicalService.submitChecklist(
+      id,
+      dto,
+      req.user.userId,
+      req.user.organizationId ?? req.user.tenantId,
+    );
   }
 
+  /** All recorded WHO checklist phases for the case, or just one with ?phase=. */
   @Get('cases/:id/checklist')
   @Roles(UserRole.SURGEON, UserRole.NURSE, UserRole.ADMIN)
-  async getChecklist(@Param('id') id: string) {
-    return this.surgicalService.getChecklistForCase(id);
+  async getChecklist(
+    @Param('id') id: string,
+    @Query('phase', new ParseEnumPipe(SurgicalChecklistPhase, { optional: true }))
+    phase?: SurgicalChecklistPhase,
+  ) {
+    return phase
+      ? this.surgicalService.getChecklistForCase(id, phase)
+      : this.surgicalService.getChecklistForCase(id);
   }
 
   @Post('cases/:id/start')
@@ -267,14 +282,14 @@ export class SurgicalController {
   @Post('operative-notes')
   @HttpCode(HttpStatus.CREATED)
   @Roles(UserRole.SURGEON, UserRole.NURSE, UserRole.ADMIN)
-  async createOperativeNote(@Body() dto: CreateOperativeNoteDto, @Req() req: any) {
-    return this.surgicalService.createOperativeNote(dto, req.user.userId);
+  async createOperativeNote(@Body() dto: CreateOperativeNoteDto) {
+    return this.surgicalService.createOperativeNote(dto);
   }
 
   @Post('operative-notes/sign')
   @Roles(UserRole.SURGEON, UserRole.ADMIN)
-  async signOperativeNote(@Body() dto: SignOperativeNoteDto, @Req() req: any) {
-    return this.surgicalService.signOperativeNote(dto, req.user.userId);
+  async signOperativeNote(@Body() dto: SignOperativeNoteDto) {
+    return this.surgicalService.signOperativeNote(dto);
   }
 
   @Get('cases/:caseId/operative-notes')

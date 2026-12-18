@@ -27,7 +27,6 @@ const makeInstrument = (overrides: Partial<SurgicalInstrument> = {}): SurgicalIn
 const makeSet = (overrides: Partial<InstrumentSet> = {}): InstrumentSet => ({
   id: 'set-1',
   surgicalCaseId: 'case-1',
-  surgicalCase: null,
   preOpCount: null,
   postOpCount: null,
   countVerified: false,

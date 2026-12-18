@@ -16,6 +16,8 @@ import {
   RoomBooking,
   SurgicalChecklist,
   SurgicalChecklistItem,
+  SurgicalChecklistPhase,
+  PRE_INCISION_CHECKLIST_PHASES,
   CaseStatus,
   RoomStatus,
   EquipmentStatus,
@@ -150,13 +152,18 @@ export class SurgicalService {
       throw new BadRequestException(`Cannot start surgery with status ${surgicalCase.status}`);
     }
 
-    const checklist = await this.checklistRepository.findOne({
-      where: { surgicalCaseId: id },
+    // WHO gate: sign-in and time-out must both be complete before incision.
+    const checklists = await this.checklistRepository.find({
+      where: { surgicalCaseId: id, phase: In([...PRE_INCISION_CHECKLIST_PHASES]) },
+    });
+    const incomplete = PRE_INCISION_CHECKLIST_PHASES.filter((phase) => {
+      const checklist = checklists.find((c) => c.phase === phase);
+      return !checklist || !checklist.isComplete || !this.isChecklistComplete(checklist.items);
     });
 
-    if (!checklist || !this.isChecklistComplete(checklist.items) || !checklist.isComplete) {
+    if (incomplete.length > 0) {
       throw new BadRequestException(
-        'Cannot start surgery until the pre-operative checklist is 100% complete',
+        `Cannot start surgery until the surgical safety checklist is complete; incomplete phase(s): ${incomplete.join(', ')}`,
       );
     }
 
@@ -283,20 +290,27 @@ export class SurgicalService {
   }
 
   /**
-   * Submit or update the pre-operative checklist for a surgical case.
-   * Creates the checklist on first submission; subsequent calls update the
-   * existing checklist's items (e.g. as individual items get checked off by
-   * different OR nurses/surgeons over time).
+   * Submit or update one WHO checklist phase (sign-in, time-out, sign-out)
+   * for a surgical case. Creates the phase's checklist on first submission;
+   * subsequent calls update its items (e.g. as individual items get checked
+   * off by different OR nurses/surgeons over time).
    *
-   * When the update brings the checklist to 100% completion, the checklist
-   * is marked complete, completedBy/completedAt are stamped, and an audit
-   * event is emitted.
+   * When the update brings the phase to 100% completion, it is marked
+   * complete, completedBy/completedAt are stamped, and an audit event is
+   * emitted.
    */
   async submitChecklist(
     surgicalCaseId: string,
     dto: SubmitSurgicalChecklistDto,
     completedByUserId: string,
+    tenantId?: string,
   ): Promise<SurgicalChecklist> {
+    if (!Object.values(SurgicalChecklistPhase).includes(dto.phase)) {
+      throw new BadRequestException(
+        `phase must be one of ${Object.values(SurgicalChecklistPhase).join(', ')}`,
+      );
+    }
+
     const surgicalCase = await this.surgicalCaseRepository.findOne({
       where: { id: surgicalCaseId },
     });
@@ -306,7 +320,7 @@ export class SurgicalService {
     }
 
     let checklist = await this.checklistRepository.findOne({
-      where: { surgicalCaseId },
+      where: { surgicalCaseId, phase: dto.phase },
     });
 
     const now = new Date();
@@ -326,7 +340,9 @@ export class SurgicalService {
     if (!checklist) {
       checklist = this.checklistRepository.create({
         surgicalCaseId,
+        phase: dto.phase,
         items,
+        tenantId: tenantId ?? null,
       });
     } else {
       checklist.items = items;
@@ -363,18 +379,37 @@ export class SurgicalService {
     return saved;
   }
 
-  async getChecklistForCase(surgicalCaseId: string): Promise<SurgicalChecklist> {
-    const checklist = await this.checklistRepository.findOne({
-      where: { surgicalCaseId },
-    });
-
-    if (!checklist) {
-      throw new NotFoundException(
-        `No pre-operative checklist found for surgical case ${surgicalCaseId}`,
-      );
+  /** All recorded checklist phases for a case, in WHO order. */
+  async getChecklistForCase(surgicalCaseId: string): Promise<SurgicalChecklist[]>;
+  /** A single checklist phase for a case. */
+  async getChecklistForCase(
+    surgicalCaseId: string,
+    phase: SurgicalChecklistPhase,
+  ): Promise<SurgicalChecklist>;
+  async getChecklistForCase(
+    surgicalCaseId: string,
+    phase?: SurgicalChecklistPhase,
+  ): Promise<SurgicalChecklist | SurgicalChecklist[]> {
+    if (phase) {
+      const checklist = await this.checklistRepository.findOne({
+        where: { surgicalCaseId, phase },
+      });
+      if (!checklist) {
+        throw new NotFoundException(
+          `No ${phase} checklist found for surgical case ${surgicalCaseId}`,
+        );
+      }
+      return checklist;
     }
 
-    return checklist;
+    const checklists = await this.checklistRepository.find({ where: { surgicalCaseId } });
+    if (checklists.length === 0) {
+      throw new NotFoundException(
+        `No surgical safety checklist found for surgical case ${surgicalCaseId}`,
+      );
+    }
+    const order = Object.values(SurgicalChecklistPhase);
+    return checklists.sort((a, b) => order.indexOf(a.phase) - order.indexOf(b.phase));
   }
 
   // ==================== OPERATING ROOM MANAGEMENT ====================
@@ -550,7 +585,7 @@ export class SurgicalService {
         // Check availability within the transaction (pessimistic read to ensure consistency)
         const conflictingBookings = await transactionalEntityManager
           .createQueryBuilder(RoomBooking, 'booking')
-          .useLock('pessimistic_write')
+          .setLock('pessimistic_write')
           .where('booking.operatingRoomId = :roomId', { roomId: dto.operatingRoomId })
           .andWhere('(booking.startTime < :endTime AND booking.endTime > :startTime)', {
             startTime: dto.startTime,

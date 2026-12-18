@@ -9,6 +9,7 @@ import {
   UseInterceptors,
   BadRequestException,
   ForbiddenException,
+  UnauthorizedException,
   Req,
   Res,
   UseGuards,
@@ -247,8 +248,8 @@ export class RecordsController {
     if (!file) {
       throw new BadRequestException('Encrypted record file is required');
     }
-    const ownerId = req.user?.userId;
-    return this.recordVersionService.amendRecord(id, dto, file.buffer, ownerId);
+    // RecordVersionService.amend enforces that only the record owner may amend.
+    return this.recordVersionService.amend(id, dto, file.buffer, this.requesterId(req));
   }
 
   @Get(':id/versions')
@@ -304,10 +305,19 @@ export class RecordsController {
     @Req() req: any,
     @Res() res: Response,
   ): Promise<void> {
-    const userId = req.user?.userId;
-    const { stream, filename, mimeType } = await this.recordDownloadService.download(id, userId);
-    res.setHeader('Content-Type', mimeType);
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    const { stream, filename, contentType } = await this.recordDownloadService.download(
+      id,
+      this.requesterId(req),
+      req.ip ?? req.socket?.remoteAddress ?? 'unknown',
+      req.headers?.['user-agent'] ?? 'unknown',
+    );
+    // The filename embeds the route param: keep it to a header-safe charset.
+    const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, '_');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Decrypted PHI: never let a browser or proxy cache it.
+    res.setHeader('Cache-Control', 'no-store');
     stream.pipe(res);
   }
 
@@ -324,6 +334,8 @@ export class RecordsController {
   @ApiResponse({ status: 404, description: 'Record not found' })
   async addAttachment(
     @Param('id') id: string,
+    // Validated by the global ValidationPipe; the uploader is taken from the
+    // JWT, never from the body, so the DTO isn't passed on.
     @Body() _dto: CreateAttachmentDto,
     @UploadedFile() file: Express.Multer.File,
     @Req() req: any,
@@ -331,8 +343,7 @@ export class RecordsController {
     if (!file) {
       throw new BadRequestException('Attachment file is required');
     }
-    const uploaderId = req.user?.userId;
-    return this.recordAttachmentUploadService.upload(id, dto, file.buffer, uploaderId);
+    return this.recordAttachmentUploadService.uploadAttachment(id, file, this.requesterId(req));
   }
 
   @Get(':id/related')

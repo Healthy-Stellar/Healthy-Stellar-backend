@@ -12,7 +12,7 @@ import {
   UserContext,
   ResourceContext,
   ActionContext,
-} from './policy-engine.service';
+} from '../services/policy-engine.service';
 import { JwtPayload } from '../../auth/services/auth-token.service';
 
 export const POLICY_KEY = 'policy';

@@ -8,7 +8,7 @@ import {
   PolicySubject,
   PolicyResource,
   PolicyAction,
-} from './entities/access-policy.entity';
+} from '../entities/access-policy.entity';
 
 export interface CreatePolicyDto {
   name: string;

@@ -11,6 +11,7 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { SpecializationType } from '../entities/doctor.entity';
 
 class CredentialDto {
   @IsString()

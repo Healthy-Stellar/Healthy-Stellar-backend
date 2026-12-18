@@ -176,7 +176,7 @@ describe('RecordAttachmentUploadService', () => {
       expect(ipfsService.upload).toHaveBeenCalled();
 
       expect(auditLogService.log).toHaveBeenCalledWith(expect.objectContaining({
-        userId: 'user-789',
+        actorAddress: 'user-789',
         action: 'ATTACHMENT_UPLOAD',
         resourceType: 'RecordAttachment',
         metadata: expect.objectContaining({

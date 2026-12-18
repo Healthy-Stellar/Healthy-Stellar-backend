@@ -7,6 +7,8 @@ import { ApiKey } from '../entities/api-key.entity';
 export interface ApiKeyPayload {
   apiKey: ApiKey;
   type: 'api_key';
+  tenantId?: string;
+  organizationId?: string;
 }
 
 @Injectable()
@@ -36,6 +38,8 @@ export class ApiKeyStrategy extends PassportStrategy(Strategy, 'api-key') {
     return {
       apiKey: validatedKey,
       type: 'api_key',
+      tenantId: validatedKey.tenantId ?? undefined,
+      organizationId: validatedKey.tenantId ?? undefined,
     };
   }
 

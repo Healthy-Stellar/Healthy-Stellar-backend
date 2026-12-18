@@ -18,6 +18,7 @@ import {
   RoomStatus,
   TeamRole,
   EquipmentStatus,
+  SurgicalChecklistPhase,
 } from '../entities';
 
 // Surgical Case DTOs
@@ -151,6 +152,10 @@ export class SurgicalChecklistItemDto {
 }
 
 export class SubmitSurgicalChecklistDto {
+  /** WHO checklist phase being recorded: SIGN_IN, TIME_OUT or SIGN_OUT. */
+  @IsEnum(SurgicalChecklistPhase)
+  phase: SurgicalChecklistPhase;
+
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => SurgicalChecklistItemDto)

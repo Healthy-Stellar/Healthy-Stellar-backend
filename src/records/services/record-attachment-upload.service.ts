@@ -27,7 +27,8 @@ const ALLOWED_MIME_TYPES = [
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 
 // Magic bytes signatures for file type detection
-const MAGIC_BYTES: Record<string, { mimeType: string; signature: Buffer }[]> = {
+// Index signatures, not Record<>: the Record entity import shadows the utility type here.
+const MAGIC_BYTES: { [mimeType: string]: { mimeType: string; signature: Buffer }[] } = {
   'application/pdf': [{ mimeType: 'application/pdf', signature: Buffer.from([0x25, 0x50, 0x44, 0x46]) }], // %PDF
   'image/jpeg': [{ mimeType: 'image/jpeg', signature: Buffer.from([0xff, 0xd8, 0xff]) }], // FFD8FF
   'image/png': [{ mimeType: 'image/png', signature: Buffer.from([0x89, 0x50, 0x4e, 0x47]) }], // .PNG
@@ -156,7 +157,8 @@ export class RecordAttachmentUploadService {
 
     // Step 6: Log audit entry
     await this.auditLogService.log({
-      userId: uploadedBy,
+      actorAddress: uploadedBy,
+      patientId: record.patientId,
       action: 'ATTACHMENT_UPLOAD',
       resourceType: 'RecordAttachment',
       resourceId: savedAttachment.id,
@@ -199,7 +201,7 @@ export class RecordAttachmentUploadService {
   async verifyAttachmentSignature(
     attachmentId: string,
     publicKeyPem?: string,
-  ): Promise<{ status: SignatureStatus; details: Record<string, any> }> {
+  ): Promise<{ status: SignatureStatus; details: { [key: string]: any } }> {
     const attachment = await this.attachmentRepository.findOne({
       where: { id: attachmentId, isDeleted: false },
     });
