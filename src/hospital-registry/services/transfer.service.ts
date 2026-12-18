@@ -47,6 +47,9 @@ export class TransferService {
     if (!toHospital) {
       throw new NotFoundException('Receiving hospital not found');
     }
+    if (!this.isHospitalActive(toHospital)) {
+      throw new BadRequestException('Receiving hospital is not active');
+    }
 
     const existingPending = await this.transferRepo.findOne({
       where: {
@@ -71,7 +74,7 @@ export class TransferService {
 
     const saved = await this.transferRepo.save(transfer);
 
-    if (toHospital.email) {
+    if (toHospital.email && this.isHospitalActive(toHospital)) {
       try {
         this.notificationsService.emitRecordUploaded(
           initiatedBy, saved.id, {
@@ -358,10 +361,21 @@ export class TransferService {
     return simulatedHash;
   }
 
+  private isHospitalActive(hospital?: HospitalRegistry | null): boolean {
+    if (!hospital) return false;
+    const status = (hospital as any).status;
+    if (status === undefined || status === null) return true;
+    return String(status).toLowerCase() === 'active';
+  }
+
   private async sendTransferNotifications(transfer: PatientTransfer): Promise<void> {
     const emails: string[] = [];
-    if (transfer.fromHospital?.email) emails.push(transfer.fromHospital.email);
-    if (transfer.toHospital?.email) emails.push(transfer.toHospital.email);
+    if (transfer.fromHospital?.email && this.isHospitalActive(transfer.fromHospital)) {
+      emails.push(transfer.fromHospital.email);
+    }
+    if (transfer.toHospital?.email && this.isHospitalActive(transfer.toHospital)) {
+      emails.push(transfer.toHospital.email);
+    }
 
     for (const email of emails) {
       try {
@@ -381,7 +395,7 @@ export class TransferService {
   }
 
   private async sendRejectNotification(transfer: PatientTransfer): Promise<void> {
-    if (transfer.fromHospital?.email) {
+    if (transfer.fromHospital?.email && this.isHospitalActive(transfer.fromHospital)) {
       try {
         this.notificationsService.emitRecordUploaded(
           'system', transfer.id, {
@@ -399,7 +413,7 @@ export class TransferService {
   }
 
   private async sendCancellationNotification(transfer: PatientTransfer): Promise<void> {
-    if (transfer.toHospital?.email) {
+    if (transfer.toHospital?.email && this.isHospitalActive(transfer.toHospital)) {
       try {
         this.notificationsService.emitRecordUploaded(
           'system', transfer.id, {
