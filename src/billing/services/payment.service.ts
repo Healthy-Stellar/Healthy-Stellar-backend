@@ -187,7 +187,11 @@ export class PaymentService {
 
       payment.status = PaymentStatus.FAILED;
       payment.notes = `${payment.notes || ''}\nProcessing failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
-      await this.paymentRepository.save(payment);
+      await queryRunner.manager.update(
+        Payment,
+        { id: paymentId, status: PaymentStatus.PROCESSING },
+        { status: payment.status, notes: payment.notes },
+      );
       throw error;
     } finally {
       await queryRunner.release();
