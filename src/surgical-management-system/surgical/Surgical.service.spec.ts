@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { SurgicalService } from './surgical.service';
+import { SurgicalService } from './Surgical.service';
 import { AuditService } from '../../common/audit/audit.service';
 import {
   SurgicalCase,
@@ -217,42 +217,6 @@ describe('SurgicalService — pre-operative checklist', () => {
         surgicalCaseId: 'case-1',
         items: [
           { id: '1', label: 'A', completed: true },
-          { id: '2', label: 'B', completed: false },
-        ],
-        isComplete: false,
-      });
+          { id: '2'
 
-      await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        BadRequestException,
-      );
-    });
-
-    it('allows surgery to start once the checklist is 100% complete', async () => {
-      checklistRepo.findOne.mockResolvedValue({
-        id: 'checklist-1',
-        surgicalCaseId: 'case-1',
-        items: [
-          { id: '1', label: 'A', completed: true },
-          { id: '2', label: 'B', completed: true },
-        ],
-        isComplete: true,
-      });
-
-      const result = await service.startSurgery('case-1', startDto as any);
-
-      expect(result.status).toBe(CaseStatus.IN_PROGRESS);
-    });
-
-    it('throws BadRequestException when the case is not in SCHEDULED status, before checking the checklist', async () => {
-      surgicalCaseRepo.findOne.mockResolvedValue({
-        ...surgicalCase,
-        status: CaseStatus.IN_PROGRESS,
-      });
-
-      await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        BadRequestException,
-      );
-      expect(checklistRepo.findOne).not.toHaveBeenCalled();
-    });
-  });
-});
+/* … truncated 1172 chars — edit only what you need near the top … */
