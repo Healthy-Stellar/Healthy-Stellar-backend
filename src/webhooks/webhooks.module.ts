@@ -1,4 +1,4 @@
-import { Module, NestModule, MiddlewareConsumer, RequestMethod } from '@nestjs/common';
+import { Module, NestModule, MiddlewareConsumer, RequestMethod, VERSION_NEUTRAL } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { WebhooksController } from './webhooks.controller';
@@ -34,17 +34,28 @@ export class WebhooksModule implements NestModule {
     // IPFS webhook — verified with IPFS_WEBHOOK_SECRET
     consumer
       .apply(new WebhookSignatureMiddleware('IPFS_WEBHOOK_SECRET') as any)
-      .forRoutes({ path: 'webhooks/ipfs', method: RequestMethod.POST });
+      .forRoutes({
+        path: 'webhooks/ipfs',
+        method: RequestMethod.POST,
+        version: ['1', VERSION_NEUTRAL],
+      });
 
     // Stellar webhook — verified with STELLAR_WEBHOOK_SECRET
     consumer
       .apply(new WebhookSignatureMiddleware('STELLAR_WEBHOOK_SECRET') as any)
-      .forRoutes({ path: 'webhooks/stellar', method: RequestMethod.POST });
+      .forRoutes({
+        path: 'webhooks/stellar',
+        method: RequestMethod.POST,
+        version: ['1', VERSION_NEUTRAL],
+      });
 
     // Insurance-claims webhook — verified with INSURANCE_WEBHOOK_SECRET
     consumer
       .apply(new WebhookSignatureMiddleware('INSURANCE_WEBHOOK_SECRET') as any)
-      .forRoutes({ path: 'webhooks/insurance-claims', method: RequestMethod.POST });
+      .forRoutes({
+        path: 'webhooks/insurance-claims',
+        method: RequestMethod.POST,
+        version: ['1', VERSION_NEUTRAL],
+      });
   }
 }
-
