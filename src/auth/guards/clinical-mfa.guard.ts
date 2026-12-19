@@ -26,11 +26,12 @@ export class ClinicalMfaGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest();
     const path = (request.originalUrl || request.url || '').toString();
+    const normalizedPath = path.replace(/^\/v\d+(?=\/)/, '');
     const isClinicalRoute =
-      path.startsWith('/medical-records') ||
-      path.startsWith('/pharmacy') ||
-      path.startsWith('/laboratory') ||
-      path.startsWith('/patients');
+      normalizedPath.startsWith('/medical-records') ||
+      normalizedPath.startsWith('/pharmacy') ||
+      normalizedPath.startsWith('/laboratory') ||
+      normalizedPath.startsWith('/patients');
 
     if (!isClinicalRoute) {
       return true;
