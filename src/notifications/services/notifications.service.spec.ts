@@ -31,6 +31,16 @@ describe('NotificationsService', () => {
           ),
         },
       },
+      {
+        provide: NotificationTemplateService,
+        useValue: {
+          resolve: jest.fn().mockReturnValue({
+            subject: 'Test subject',
+            body: 'Test body',
+            lang: 'en',
+          }),
+        },
+      },
     ];
 
     if (withMailer) {
@@ -42,28 +52,12 @@ describe('NotificationsService', () => {
     service = module.get<NotificationsService>(NotificationsService);
     gateway = module.get(NotificationsGateway);
     preferencesService = module.get(NotificationPreferencesService);
+    templateService = module.get(NotificationTemplateService);
   };
 
   beforeEach(() => buildModule());
 
   // ── Direct emit helpers ──────────────────────────────────────────────────
-        {
-          provide: NotificationTemplateService,
-          useValue: {
-            resolve: jest.fn().mockReturnValue({
-              subject: 'Test subject',
-              body: 'Test body',
-              lang: 'en',
-            }),
-          },
-        },
-      ],
-    }).compile();
-
-    service = module.get<NotificationsService>(NotificationsService);
-    gateway = module.get(NotificationsGateway);
-    templateService = module.get(NotificationTemplateService);
-  });
 
   it('should emit record accessed event', () => {
     service.emitRecordAccessed('actor-1', 'resource-1', { detail: 'test' });
@@ -195,6 +189,9 @@ describe('NotificationsService', () => {
       );
 
       expect(mockMailerService.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
   describe('resolveLocalizedNotification', () => {
     it('delegates to templateService.resolve', () => {
       const result = service.resolveLocalizedNotification(
