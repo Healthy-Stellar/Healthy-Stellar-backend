@@ -26,14 +26,21 @@ import { DlqModule } from '../dlq/dlq.module';
     DlqModule,
   ],
   controllers: [WebhooksController],
-  providers: [IpfsService, QueueService, WebhookDeliveryService, WebhookDeliveryProcessor, WebhookSubscriptionService],
+  providers: [
+    IpfsService,
+    QueueService,
+    WebhookDeliveryService,
+    WebhookDeliveryProcessor,
+    WebhookSubscriptionService,
+    WebhookSignatureMiddleware,
+  ],
   exports: [WebhookDeliveryService, WebhookSubscriptionService],
 })
 export class WebhooksModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     // IPFS webhook — verified with IPFS_WEBHOOK_SECRET
     consumer
-      .apply(new WebhookSignatureMiddleware('IPFS_WEBHOOK_SECRET') as any)
+      .apply(WebhookSignatureMiddleware)
       .forRoutes({
         path: 'webhooks/ipfs',
         method: RequestMethod.POST,
@@ -42,7 +49,7 @@ export class WebhooksModule implements NestModule {
 
     // Stellar webhook — verified with STELLAR_WEBHOOK_SECRET
     consumer
-      .apply(new WebhookSignatureMiddleware('STELLAR_WEBHOOK_SECRET') as any)
+      .apply(WebhookSignatureMiddleware)
       .forRoutes({
         path: 'webhooks/stellar',
         method: RequestMethod.POST,
@@ -51,7 +58,7 @@ export class WebhooksModule implements NestModule {
 
     // Insurance-claims webhook — verified with INSURANCE_WEBHOOK_SECRET
     consumer
-      .apply(new WebhookSignatureMiddleware('INSURANCE_WEBHOOK_SECRET') as any)
+      .apply(WebhookSignatureMiddleware)
       .forRoutes({
         path: 'webhooks/insurance-claims',
         method: RequestMethod.POST,
