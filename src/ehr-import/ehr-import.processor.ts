@@ -212,10 +212,10 @@ export class EhrImportProcessor extends WorkerHost {
     await this.errorRepo.save(
       this.errorRepo.create({
         jobId,
-        rowIndex,
+        rowNumber: rowIndex,
         sourceRow: sourceRow.slice(0, 2000),
-        errorMessage: err.message,
-        stack: err.stack?.slice(0, 2000) ?? null,
+        message: err.message,
+        stackTrace: err.stack?.slice(0, 2000) ?? null,
       }),
     );
   }
