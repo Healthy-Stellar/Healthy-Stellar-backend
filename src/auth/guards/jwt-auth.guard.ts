@@ -13,6 +13,7 @@ import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { ALLOW_MFA_PENDING_KEY } from '../decorators/allow-mfa-pending.decorator';
 import { isMfaPendingRejected } from '../services/auth-token.service';
 import { TenantContext } from '../../tenant/context/tenant.context';
+import { UserRole } from '../entities/user.entity';
 
 interface AuthenticatedUser {
   id?: string;
@@ -74,8 +75,8 @@ export class JwtAuthGuard implements CanActivate {
     const principalTenantId = payload.organizationId ?? payload.tenantId;
     const headerTenantId = this.extractTenantFromHeader(request);
     const isSuperAdmin =
-      payload.role === 'SUPER_ADMIN' ||
-      (Array.isArray(payload.roles) && payload.roles.includes('SUPER_ADMIN'));
+      payload.role === UserRole.SUPER_ADMIN ||
+      (Array.isArray(payload.roles) && payload.roles.includes(UserRole.SUPER_ADMIN));
 
     if (headerTenantId && !isSuperAdmin && headerTenantId !== principalTenantId) {
       throw new ForbiddenException('Access to the requested tenant is denied');
