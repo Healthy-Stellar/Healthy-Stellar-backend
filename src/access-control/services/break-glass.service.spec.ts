@@ -1,3 +1,4 @@
+import { TenantContext } from '../../tenant/context/tenant.context';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
@@ -13,6 +14,7 @@ describe('BreakGlassService', () => {
 
   const mockAccess = {
     id: 'break-1',
+    tenantId: 'tenant-a',
     granteeId: 'user-1',
     patientId: 'patient-1',
     justification: 'Emergency — patient unconscious, needs immediate critical care access.',
@@ -37,16 +39,25 @@ describe('BreakGlassService', () => {
   };
 
   beforeEach(async () => {
+    jest.spyOn(TenantContext, 'getTenantId').mockReturnValue('tenant-a');
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BreakGlassService,
         {
           provide: getRepositoryToken(BreakGlassAccess),
           useValue: {
+            manager: {
+              exists: jest.fn().mockResolvedValue(true),
+              createQueryBuilder: jest.fn().mockReturnValue({
+                innerJoin: jest.fn().mockReturnThis(),
+                where: jest.fn().mockReturnThis(),
+                getExists: jest.fn().mockResolvedValue(true),
+              }),
+            },
             findOne: jest.fn(),
             find: jest.fn(),
             create: jest.fn().mockReturnValue(mockAccess),
-            save: jest.fn().mockResolvedValue(mockAccess),
+            save: jest.fn().mockResolvedValue({ ...mockAccess }),
             update: jest.fn().mockResolvedValue({ affected: 1 }),
           },
         },
@@ -70,6 +81,7 @@ describe('BreakGlassService', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.clearAllMocks();
     service.onModuleDestroy();
   });
@@ -104,7 +116,7 @@ describe('BreakGlassService', () => {
     });
 
     it('should reject duplicate active session', async () => {
-      jest.spyOn(repo, 'findOne').mockResolvedValue(mockAccess);
+      jest.spyOn(repo, 'findOne').mockResolvedValue({ ...mockAccess });
       await expect(
         service.grantBreakGlassAccess('user-1', 'patient-1', 'Emergency — patient unconscious, needs immediate critical care access.'),
       ).rejects.toThrow('already exists');
@@ -113,7 +125,7 @@ describe('BreakGlassService', () => {
 
   describe('hasActiveBreakGlassAccess', () => {
     it('should return true for active unexpired access', async () => {
-      jest.spyOn(repo, 'findOne').mockResolvedValue(mockAccess);
+      jest.spyOn(repo, 'findOne').mockResolvedValue({ ...mockAccess });
       const result = await service.hasActiveBreakGlassAccess('user-1', 'patient-1');
       expect(result).toBe(true);
     });
@@ -127,7 +139,7 @@ describe('BreakGlassService', () => {
 
   describe('reviewBreakGlassAccess', () => {
     it('should review and approve access', async () => {
-      jest.spyOn(repo, 'findOne').mockResolvedValue(mockAccess);
+      jest.spyOn(repo, 'findOne').mockResolvedValue({ ...mockAccess });
       const result = await service.reviewBreakGlassAccess(
         'break-1',
         'reviewer-1',
@@ -135,6 +147,8 @@ describe('BreakGlassService', () => {
         'approved',
       );
       expect(result).toBeDefined();
+      expect(result.status).toBe(BreakGlassStatus.ACTIVE);
+      expect(result.reviewOutcome).toBe('approved');
       expect(mockAuditLogService.log).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'BREAK_GLASS_REVIEWED_APPROVED' }),
       );
@@ -146,6 +160,25 @@ describe('BreakGlassService', () => {
         service.reviewBreakGlassAccess('nonexistent', 'reviewer-1', 'Notes', 'approved'),
       ).rejects.toThrow('not found');
     });
+  });
+
+  it('rejects self-review before modifying the record', async () => {
+    jest.spyOn(repo, 'findOne').mockResolvedValue({ ...mockAccess } as BreakGlassAccess);
+    await expect(service.reviewBreakGlassAccess('break-1', 'user-1', 'notes', 'approved'))
+      .rejects.toMatchObject({ status: 403 });
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('lists only records in the authenticated tenant', async () => {
+    jest.spyOn(repo, 'find').mockResolvedValue([]);
+    await service.getAllForPatient('patient-1');
+    expect(repo.find).toHaveBeenCalledWith(expect.objectContaining({
+      where: { patientId: 'patient-1', tenantId: 'tenant-a' },
+    }));
+    await service.getUnreviewedAccesses();
+    expect(repo.find).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ tenantId: 'tenant-a' }),
+    }));
   });
 
   describe('runSweep', () => {

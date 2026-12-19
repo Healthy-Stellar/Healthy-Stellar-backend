@@ -120,16 +120,21 @@ export class PaymentService {
       throw new BadRequestException(`Payment is already in ${payment.status} status`);
     }
 
-    // Mark as PROCESSING outside the transaction so callers can distinguish
-    // "picked up but not yet committed" from PENDING/COMPLETED/FAILED.
+    const claim = await this.paymentRepository.update(
+      { id: paymentId, status: PaymentStatus.PENDING },
+      { status: PaymentStatus.PROCESSING },
+    );
+    if (claim.affected !== 1) throw new BadRequestException('Payment is no longer pending');
     payment.status = PaymentStatus.PROCESSING;
-    await this.paymentRepository.save(payment);
 
     const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-
     try {
+      await queryRunner.connect();
+      await queryRunner.startTransaction();
+      const billing = await queryRunner.manager.findOne(Billing, {
+        where: { id: payment.billingId },
+        lock: { mode: 'pessimistic_write' },
+      });
       // 1. Apply payment allocations to line items.
       if (payment.paymentAllocation && payment.paymentAllocation.length > 0) {
         for (const allocation of payment.paymentAllocation) {
@@ -149,11 +154,6 @@ export class PaymentService {
       }
 
       // 2. Update billing balance.
-      const billing = await queryRunner.manager.findOne(Billing, {
-        where: { id: payment.billingId },
-        relations: ['lineItems', 'payments'],
-      });
-
       if (billing) {
         const paymentAmount = Number(payment.amount);
         const currentBalance = Number(billing.balance);
@@ -183,7 +183,7 @@ export class PaymentService {
       await queryRunner.commitTransaction();
       return payment;
     } catch (error) {
-      await queryRunner.rollbackTransaction();
+      if (queryRunner.isTransactionActive) await queryRunner.rollbackTransaction();
 
       payment.status = PaymentStatus.FAILED;
       payment.notes = `${payment.notes || ''}\nProcessing failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
@@ -286,65 +286,76 @@ export class PaymentService {
   }
 
   async refund(refundDto: RefundPaymentDto): Promise<Payment> {
-    const originalPayment = await this.findById(refundDto.paymentId);
+    return this.dataSource.transaction(async (manager) => {
+      const originalPayment = await manager.findOne(Payment, {
+        where: { id: refundDto.paymentId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!originalPayment) throw new NotFoundException(`Payment with ID ${refundDto.paymentId} not found`);
 
-    if (originalPayment.status !== PaymentStatus.COMPLETED) {
-      throw new BadRequestException('Can only refund completed payments');
-    }
-
-    const maxRefundable = Number(originalPayment.amount) - Number(originalPayment.refundedAmount);
-
-    if (refundDto.refundAmount > maxRefundable) {
-      throw new BadRequestException(
-        `Refund amount ($${refundDto.refundAmount}) exceeds available amount ($${maxRefundable})`,
-      );
-    }
-
-    const refundPaymentNumber = `REF-${Date.now()}-${uuidv4().substring(0, 4).toUpperCase()}`;
-
-    const refundPayment = this.paymentRepository.create({
-      paymentNumber: refundPaymentNumber,
-      billingId: originalPayment.billingId,
-      patientId: originalPayment.patientId,
-      paymentMethod: originalPayment.paymentMethod,
-      status: PaymentStatus.COMPLETED,
-      amount: -refundDto.refundAmount,
-      paymentDate: new Date(),
-      postedDate: new Date(),
-      isPatientPayment: originalPayment.isPatientPayment,
-      isInsurancePayment: originalPayment.isInsurancePayment,
-      notes: `Refund for payment ${originalPayment.paymentNumber}: ${refundDto.reason}`,
-    });
-
-    await this.paymentRepository.save(refundPayment);
-
-    originalPayment.refundedAmount =
-      Number(originalPayment.refundedAmount) + refundDto.refundAmount;
-
-    if (originalPayment.refundedAmount >= originalPayment.amount) {
-      originalPayment.status = PaymentStatus.REFUNDED;
-    } else {
-      originalPayment.status = PaymentStatus.PARTIALLY_REFUNDED;
-    }
-
-    await this.paymentRepository.save(originalPayment);
-
-    const billing = await this.billingRepository.findOne({
-      where: { id: originalPayment.billingId },
-    });
-
-    if (billing) {
-      billing.totalPayments = Number(billing.totalPayments) - refundDto.refundAmount;
-      billing.balance = Number(billing.balance) + refundDto.refundAmount;
-
-      if (billing.balance > 0) {
-        billing.status = billing.totalPayments > 0 ? 'partial' : 'open';
+      if (originalPayment.status !== PaymentStatus.COMPLETED &&
+          originalPayment.status !== PaymentStatus.PARTIALLY_REFUNDED) {
+        throw new BadRequestException('Can only refund completed or partially refunded payments');
       }
 
-      await this.billingRepository.save(billing);
-    }
+      const requestedCents = Math.round(refundDto.refundAmount * 100);
+      if (requestedCents <= 0 || !Number.isSafeInteger(requestedCents) ||
+          requestedCents / 100 !== refundDto.refundAmount) {
+        throw new BadRequestException('Refund amount must be positive with at most two decimal places');
+      }
+      const refundedCents = Math.round(Number(originalPayment.refundedAmount || 0) * 100);
+      const paidCents = Math.round(Number(originalPayment.amount) * 100);
+      const maxRefundable = (paidCents - refundedCents) / 100;
 
-    return refundPayment;
+      if (refundDto.refundAmount > maxRefundable) {
+        throw new BadRequestException(
+          `Refund amount ($${refundDto.refundAmount}) exceeds available amount ($${maxRefundable})`,
+        );
+      }
+
+      const billing = await manager.findOne(Billing, {
+        where: { id: originalPayment.billingId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!billing) throw new NotFoundException('Billing record not found');
+
+      const refundPaymentNumber = `REF-${Date.now()}-${uuidv4().substring(0, 4).toUpperCase()}`;
+
+      const refundPayment = manager.create(Payment, {
+        paymentNumber: refundPaymentNumber,
+        billingId: originalPayment.billingId,
+        patientId: originalPayment.patientId,
+        paymentMethod: originalPayment.paymentMethod,
+        status: PaymentStatus.COMPLETED,
+        amount: -refundDto.refundAmount,
+        paymentDate: new Date(),
+        postedDate: new Date(),
+        isPatientPayment: originalPayment.isPatientPayment,
+        isInsurancePayment: originalPayment.isInsurancePayment,
+        notes: `Refund for payment ${originalPayment.paymentNumber}: ${refundDto.reason}`,
+      });
+
+      await manager.save(Payment, refundPayment);
+
+      originalPayment.refundedAmount =
+        (refundedCents + requestedCents) / 100;
+
+      if (originalPayment.refundedAmount >= originalPayment.amount) {
+        originalPayment.status = PaymentStatus.REFUNDED;
+      } else {
+        originalPayment.status = PaymentStatus.PARTIALLY_REFUNDED;
+      }
+
+      await manager.save(Payment, originalPayment);
+
+      billing.totalPayments = (Math.round(Number(billing.totalPayments) * 100) - requestedCents) / 100;
+      billing.balance = (Math.round(Number(billing.balance) * 100) + requestedCents) / 100;
+      if (billing.balance > 0) billing.status = billing.totalPayments > 0 ? 'partial' : 'open';
+
+      await manager.save(Billing, billing);
+      return refundPayment;
+    });
   }
 
   async getPaymentsByBilling(billingId: string): Promise<Payment[]> {

@@ -334,7 +334,7 @@ export class SubscriptionService {
     return this.subscriptionRepository.save(subscription);
   }
 
-  private calculatePeriodEnd(start: Date, cadence: SubscriptionCadence): Date {
+  calculatePeriodEnd(start: Date, cadence: SubscriptionCadence): Date {
     const end = new Date(start);
 
     switch (cadence) {
