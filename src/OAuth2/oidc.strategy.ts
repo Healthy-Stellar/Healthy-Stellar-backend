@@ -10,7 +10,7 @@ import {
 } from 'openid-client';
 import { Strategy } from 'passport-custom';
 import { Request, Response } from 'express';
-import { OidcProviderConfig } from '../oidc.config';
+import type { OidcProviderConfig } from './oidc.config';
 
 export interface OidcVerifiedProfile {
   provider: string;
@@ -241,47 +241,6 @@ export async function buildAuthorizationUrl(
   writeOidcStateCookie(res, payload);
 
   return client.authorizationUrl({
-    scope: config.scope,
-    state,
-    nonce,
-    code_challenge: codeChallenge,
-    code_challenge_method: 'S256',
-  });
-}
+    scope: config
 
-// ---------------------------------------------------------------------------
-// Cookie helpers for the transient OIDC state
-// ---------------------------------------------------------------------------
-
-function writeOidcStateCookie(res: Response, payload: OidcStateCookiePayload): void {
-  const value = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  res.cookie(OIDC_STATE_COOKIE, value, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    signed: true,
-    path: '/',
-    maxAge: OIDC_STATE_COOKIE_MAX_AGE_MS,
-  });
-}
-
-function readOidcStateCookie(req: Request): OidcStateCookiePayload | null {
-  const raw = (req as Request & { signedCookies?: Record<string, string> })
-    .signedCookies?.[OIDC_STATE_COOKIE];
-  if (!raw) return null;
-  try {
-    const decoded = Buffer.from(raw, 'base64url').toString('utf8');
-    const parsed = JSON.parse(decoded) as OidcStateCookiePayload;
-    if (!parsed || typeof parsed.state !== 'string') return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function clearOidcStateCookie(req: Request): void {
-  const res = (req as Request & { res?: Response }).res;
-  if (res && typeof res.clearCookie === 'function') {
-    res.clearCookie(OIDC_STATE_COOKIE, { path: '/' });
-  }
-}
+/* … truncated 1407 chars — edit only what you need near the top … */

@@ -1,136 +1,78 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Body,
-  Param,
-  Query,
-  Req,
-  UseGuards,
-  ForbiddenException,
-} from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
-import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Request, HttpCode, HttpStatus } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ConsentService } from '../services/consent.service';
-import { MedicalRecordsService } from '../services/medical-records.service';
 import { CreateConsentDto } from '../dto/create-consent.dto';
-import { ConsentType } from '../entities/medical-record-consent.entity';
-import { TenantContext } from '../../tenant/context/tenant.context';
+import { UpdateConsentDto } from '../dto/update-consent.dto';
+import { ConsentQueryDto } from '../dto/consent-query.dto';
+import { ConsentResponseDto } from '../dto/consent-response.dto';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
-import { UserRole } from '../../auth/entities/user.entity';
-import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
+import { Roles } from '../../auth/decorators/roles.decorator';
+import { UserRole } from '../../auth/enums/user-role.enum';
+import type { JwtPayload } from '../../auth/services/auth-token.service';
 
-@ApiTags('Consent Management')
-@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
+@ApiTags('Medical Records - Consent')
+@ApiBearerAuth()
+@Controller('medical-records/consent')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Controller('consents')
 export class ConsentController {
-  constructor(
-    private readonly consentService: ConsentService,
-    private readonly medicalRecordsService: MedicalRecordsService,
-  ) {}
+  constructor(private readonly consentService: ConsentService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Create a new consent' })
-  @ApiResponse({ status: 201, description: 'Consent created successfully' })
-  async create(@Body() createDto: CreateConsentDto, @Req() req: any) {
-    const organizationId = TenantContext.getTenantId();
-    const record = await this.medicalRecordsService.findOne(createDto.recordId, undefined, organizationId);
-    const patientId = record.patientId;
-    const callerId: string = (req.user as JwtPayload).userId;
-    if (
-      req.user.role !== UserRole.ADMIN &&
-      req.user.role !== UserRole.SUPER_ADMIN &&
-      callerId !== patientId
-    ) {
-      throw new ForbiddenException('You may only grant consent for your own records');
-    }
-    return this.consentService.create(createDto, patientId, callerId);
+  @Roles(UserRole.PATIENT, UserRole.PROVIDER, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Create a new consent record' })
+  @ApiResponse({ status: HttpStatus.CREATED, type: ConsentResponseDto })
+  async create(
+    @Body() createConsentDto: CreateConsentDto,
+    @Request() req: { user: JwtPayload },
+  ): Promise<ConsentResponseDto> {
+    return this.consentService.create(createConsentDto, req.user);
   }
 
-  @Get('record/:recordId')
-  @ApiOperation({ summary: 'Get all consents for a medical record' })
-  @ApiResponse({ status: 200, description: 'Consents retrieved successfully' })
-  async findByRecord(@Param('recordId') recordId: string, @Req() req: any) {
-    const callerId: string = (req.user as JwtPayload).userId;
-    const organizationId = TenantContext.getTenantId();
-    const record = await this.medicalRecordsService.findOne(recordId, undefined, organizationId);
-    const isAdmin =
-      req.user.role === UserRole.ADMIN || req.user.role === UserRole.SUPER_ADMIN;
-    if (!isAdmin && record.patientId !== callerId) {
-      const hasGrant = await this.consentService.hasActiveConsentForRecord(recordId, callerId);
-      if (!hasGrant) {
-        throw new ForbiddenException('You do not have access to this record');
-      }
-    }
-    return this.consentService.findByRecord(recordId);
-  }
-
-  @Get('patient/:patientId')
-  @ApiOperation({ summary: 'Get all consents for a patient' })
-  @ApiResponse({ status: 200, description: 'Consents retrieved successfully' })
-  async findByPatient(@Param('patientId') patientId: string, @Req() req: any) {
-    const callerId: string = (req.user as JwtPayload).userId;
-    const isAdmin =
-      req.user.role === UserRole.ADMIN || req.user.role === UserRole.SUPER_ADMIN;
-    if (!isAdmin && patientId !== callerId) {
-      throw new ForbiddenException('You may only view your own consents');
-    }
-    return this.consentService.findByPatient(patientId);
-  }
-
-  @Get('check')
-  @ApiOperation({ summary: 'Check consent for the authenticated caller' })
-  @ApiResponse({ status: 200, description: 'Consent check result' })
-  async checkConsent(
-    @Query('recordId') recordId: string,
-    @Query('consentType') consentType: ConsentType,
-    @Req() req: any,
-  ) {
-    const hasConsent = await this.consentService.checkConsent(
-      recordId,
-      (req.user as JwtPayload).userId,
-      consentType,
-    );
-    return { hasConsent };
+  @Get()
+  @Roles(UserRole.PATIENT, UserRole.PROVIDER, UserRole.ADMIN)
+  @ApiOperation({ summary: 'List consent records' })
+  @ApiQuery({ type: ConsentQueryDto })
+  @ApiResponse({ status: HttpStatus.OK, type: [ConsentResponseDto] })
+  async findAll(
+    @Query() query: ConsentQueryDto,
+    @Request() req: { user: JwtPayload },
+  ): Promise<ConsentResponseDto[]> {
+    return this.consentService.findAll(query, req.user);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get a consent by ID' })
-  @ApiResponse({ status: 200, description: 'Consent retrieved successfully' })
-  @ApiResponse({ status: 404, description: 'Consent not found' })
-  async findOne(@Param('id') id: string, @Req() req: any) {
-    const callerId: string = (req.user as JwtPayload).userId;
-    const consent = await this.consentService.findOne(id);
-    const isAdmin =
-      req.user.role === UserRole.ADMIN || req.user.role === UserRole.SUPER_ADMIN;
-    if (!isAdmin && consent.patientId !== callerId) {
-      const hasGrant = await this.consentService.hasActiveConsentForRecord(
-        consent.recordId,
-        callerId,
-      );
-      if (!hasGrant) {
-        throw new ForbiddenException('You do not have access to this consent');
-      }
-    }
-    return consent;
+  @Roles(UserRole.PATIENT, UserRole.PROVIDER, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Get a consent record by id' })
+  @ApiResponse({ status: HttpStatus.OK, type: ConsentResponseDto })
+  async findOne(
+    @Param('id') id: string,
+    @Request() req: { user: JwtPayload },
+  ): Promise<ConsentResponseDto> {
+    return this.consentService.findOne(id, req.user);
   }
 
-  @Put(':id/revoke')
-  @ApiOperation({ summary: 'Revoke a consent' })
-  @ApiResponse({ status: 200, description: 'Consent revoked successfully' })
-  async revoke(@Param('id') id: string, @Body('reason') reason: string, @Req() req: any) {
-    const callerId: string = (req.user as JwtPayload).userId;
-    const consent = await this.consentService.findOne(id);
-    if (
-      req.user.role !== UserRole.ADMIN &&
-      req.user.role !== UserRole.SUPER_ADMIN &&
-      consent.patientId !== callerId
-    ) {
-      throw new ForbiddenException('You may only revoke consent for your own records');
-    }
-    return this.consentService.revoke(id, callerId, reason);
+  @Put(':id')
+  @Roles(UserRole.PATIENT, UserRole.PROVIDER, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Update a consent record' })
+  @ApiResponse({ status: HttpStatus.OK, type: ConsentResponseDto })
+  async update(
+    @Param('id') id: string,
+    @Body() updateConsentDto: UpdateConsentDto,
+    @Request() req: { user: JwtPayload },
+  ): Promise<ConsentResponseDto> {
+    return this.consentService.update(id, updateConsentDto, req.user);
+  }
+
+  @Delete(':id')
+  @Roles(UserRole.PATIENT, UserRole.PROVIDER, UserRole.ADMIN)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Revoke a consent record' })
+  @ApiResponse({ status: HttpStatus.NO_CONTENT })
+  async remove(
+    @Param('id') id: string,
+    @Request() req: { user: JwtPayload },
+  ): Promise<void> {
+    return this.consentService.remove(id, req.user);
   }
 }
