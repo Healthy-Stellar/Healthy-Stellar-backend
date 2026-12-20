@@ -1,6 +1,17 @@
 import { Injectable, Logger, NotFoundException, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import {
+  IsArray,
+  IsEnum,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  ValidateNested,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 import { RoleTemplate, RoleTemplateCategory } from '../entities/role-template.entity';
 import {
   MedicalRole,
@@ -8,14 +19,36 @@ import {
   MedicalDepartment,
 } from '../enums/medical-roles.enum';
 
-export interface InstantiateRoleDto {
+export class PermissionOverridesDto {
+  @IsOptional()
+  @IsArray()
+  @IsEnum(MedicalPermission, { each: true })
+  add?: MedicalPermission[];
+
+  @IsOptional()
+  @IsArray()
+  @IsEnum(MedicalPermission, { each: true })
+  remove?: MedicalPermission[];
+}
+
+export class InstantiateRoleDto {
+  @IsUUID()
+  @IsNotEmpty()
   templateId: string;
+
+  @IsUUID()
+  @IsNotEmpty()
   tenantId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
   roleName?: string;
-  permissionOverrides?: {
-    add?: MedicalPermission[];
-    remove?: MedicalPermission[];
-  };
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PermissionOverridesDto)
+  permissionOverrides?: PermissionOverridesDto;
 }
 
 export interface RoleTemplateResponse {

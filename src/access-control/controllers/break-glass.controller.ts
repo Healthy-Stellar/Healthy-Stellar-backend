@@ -24,15 +24,41 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/entities/user.entity';
+import {
+  IsEnum,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
-class GrantBreakGlassDto {
+export class GrantBreakGlassDto {
+  @IsUUID()
+  @IsNotEmpty()
   patientId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(10)
+  @MaxLength(2000)
   justification: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
   clinicalContext?: string;
 }
 
-class ReviewBreakGlassDto {
+export class ReviewBreakGlassDto {
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(1)
+  @MaxLength(2000)
   reviewNotes: string;
+
+  @IsEnum(['approved', 'denied'])
   outcome: 'approved' | 'denied';
 }
 
