@@ -13,6 +13,7 @@ import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { ALLOW_MFA_PENDING_KEY } from '../decorators/allow-mfa-pending.decorator';
 import { isMfaPendingRejected } from '../services/auth-token.service';
 import { TenantContext } from '../../tenant/context/tenant.context';
+import { TenantService } from '../../tenant/services/tenant.service';
 
 interface AuthenticatedUser {
   id?: string;
@@ -32,6 +33,7 @@ export class JwtAuthGuard implements CanActivate {
     private readonly configService: ConfigService,
     private readonly reflector: Reflector,
     private readonly tenantContext: TenantContext,
+    private readonly tenantService: TenantService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -70,20 +72,26 @@ export class JwtAuthGuard implements CanActivate {
     (request as Request & { user?: AuthenticatedUser }).user = payload;
 
     // Resolve the tenant from the authenticated principal. The client header is
-    // only a hint and must match the principal's tenant (SUPER_ADMIN may switch).
+    // only a hint (documented as a tenant slug) and must match the principal's
+    // tenant (SUPER_ADMIN may switch).
     const principalTenantId = payload.organizationId ?? payload.tenantId;
-    const headerTenantId = this.extractTenantFromHeader(request);
+    const headerTenantHint = this.extractTenantFromHeader(request);
     const isSuperAdmin =
       payload.role === 'SUPER_ADMIN' ||
       (Array.isArray(payload.roles) && payload.roles.includes('SUPER_ADMIN'));
 
-    if (headerTenantId && !isSuperAdmin && headerTenantId !== principalTenantId) {
-      throw new ForbiddenException('Access to the requested tenant is denied');
-    }
+    let resolvedTenantId = principalTenantId;
 
-    const resolvedTenantId = isSuperAdmin
-      ? headerTenantId ?? principalTenantId
-      : principalTenantId;
+    if (headerTenantHint) {
+      const hintedTenant = await this.tenantService.resolveHint(headerTenantHint);
+      if (!hintedTenant) {
+        throw new ForbiddenException('Access to the requested tenant is denied');
+      }
+      if (!isSuperAdmin && hintedTenant.id !== principalTenantId) {
+        throw new ForbiddenException('Access to the requested tenant is denied');
+      }
+      resolvedTenantId = hintedTenant.id;
+    }
 
     if (resolvedTenantId) {
       this.tenantContext.setTenantId(resolvedTenantId);

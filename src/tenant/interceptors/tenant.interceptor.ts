@@ -25,26 +25,31 @@ export class TenantInterceptor implements NestInterceptor {
   async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<any>> {
     const request = context.switchToHttp().getRequest();
 
-    // Extract tenant from subdomain or X-Tenant-ID header
-    let tenantSlug: string | undefined;
+    // Extract tenant hint from the X-Tenant-ID header (documented as a tenant
+    // slug) or, failing that, from the subdomain.
+    let tenantHint: string | undefined;
 
     // Try X-Tenant-ID header first
-    tenantSlug = request.headers['x-tenant-id'];
+    tenantHint = request.headers['x-tenant-id'];
 
     // If not in header, try subdomain
-    if (!tenantSlug) {
+    if (!tenantHint) {
       const host = request.headers.host || '';
       const subdomain = host.split('.')[0];
       if (subdomain && subdomain !== 'localhost' && subdomain !== 'api') {
-        tenantSlug = subdomain;
+        tenantHint = subdomain;
       }
     }
 
     // Resolve the tenant from the authenticated principal. The header/subdomain
     // is only a hint that must match the principal's tenant (SUPER_ADMIN may
     // target any tenant). This prevents a user from switching tenants by
-    // spoofing the X-Tenant-ID header.
+    // spoofing the X-Tenant-ID header. The hint is resolved through the shared
+    // TenantService.resolveHint() so the header format is consistent with
+    // JwtAuthGuard and TenantGuard.
     const user = request.user;
+    let tenant: any;
+
     if (user) {
       const isSuperAdmin = user.role === 'SUPER_ADMIN';
       const principalTenantId = user.organizationId ?? user.tenantId;
@@ -54,29 +59,30 @@ export class TenantInterceptor implements NestInterceptor {
           throw new ForbiddenException('Authenticated principal is not bound to a tenant');
         }
 
-        if (tenantSlug) {
-          const hintedTenant = await this.tenantService.findBySlug(tenantSlug);
+        if (tenantHint) {
+          const hintedTenant = await this.tenantService.resolveHint(tenantHint);
           if (!hintedTenant || hintedTenant.id !== principalTenantId) {
             throw new ForbiddenException('Tenant does not match authenticated principal');
           }
+          tenant = hintedTenant;
         } else {
-          const principalTenant = await this.tenantService.findById(principalTenantId);
-          if (!principalTenant) {
+          tenant = await this.tenantService.findById(principalTenantId);
+          if (!tenant) {
             throw new ForbiddenException('Tenant does not match authenticated principal');
           }
-          tenantSlug = principalTenant.slug;
         }
+      } else if (tenantHint) {
+        tenant = await this.tenantService.resolveHint(tenantHint);
       }
+    } else if (tenantHint) {
+      tenant = await this.tenantService.resolveHint(tenantHint);
     }
 
-    if (!tenantSlug) {
+    if (!tenant) {
       throw new BadRequestException('Tenant identifier not found in request');
     }
 
-    // Get tenant from database
-    const tenant = await this.tenantService.findBySlug(tenantSlug);
-
-    if (!tenant || tenant.status !== 'active') {
+    if (tenant.status !== 'active') {
       throw new BadRequestException('Invalid or inactive tenant');
     }
 

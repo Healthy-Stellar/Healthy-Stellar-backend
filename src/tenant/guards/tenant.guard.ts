@@ -41,9 +41,11 @@ export class TenantGuard implements CanActivate {
     }
 
     // If a tenant hint was supplied, it must match the principal's tenant.
-    // SUPER_ADMIN may target any active tenant via the hint.
+    // SUPER_ADMIN may target any active tenant via the hint. The hint is
+    // resolved through the shared resolver so the header format (slug or ID)
+    // is interpreted consistently across guards and interceptors.
     if (tenantHint) {
-      const hintedTenant = await this.tenantService.findBySlug(tenantHint);
+      const hintedTenant = await this.tenantService.resolveHint(tenantHint);
       if (!hintedTenant || hintedTenant.status !== 'active') {
         throw new ForbiddenException('Invalid or inactive tenant');
       }
