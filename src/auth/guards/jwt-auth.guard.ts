@@ -6,12 +6,12 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { JwtService } from '@nestjs/jwt';
-import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { ALLOW_MFA_PENDING_KEY } from '../decorators/allow-mfa-pending.decorator';
 import { isMfaPendingRejected } from '../services/auth-token.service';
+import { TenantContext } from '../../tenant/context/tenant.context';
+import { SecretRotationService } from '../services/secret-rotation.service';
 
 interface AuthenticatedUser {
   id?: string;
@@ -27,9 +27,9 @@ interface AuthenticatedUser {
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   constructor(
-    private readonly jwtService: JwtService,
-    private readonly configService: ConfigService,
     private readonly reflector: Reflector,
+    private readonly tenantContext: TenantContext,
+    private readonly secretRotation: SecretRotationService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -49,9 +49,8 @@ export class JwtAuthGuard implements CanActivate {
 
     let payload: AuthenticatedUser;
     try {
-      payload = await this.jwtService.verifyAsync<AuthenticatedUser>(token, {
-        secret: this.configService.get<string>('JWT_SECRET'),
-      });
+      payload = this.secretRotation.verify<AuthenticatedUser>(token) as AuthenticatedUser;
+      if (!payload) throw new UnauthorizedException('Invalid or expired authentication token');
     } catch {
       throw new UnauthorizedException('Invalid or expired authentication token');
     }
