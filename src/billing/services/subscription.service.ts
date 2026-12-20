@@ -5,6 +5,7 @@ import { SubscriptionPlan } from '../entities/subscription-plan.entity';
 import { PatientSubscription } from '../entities/patient-subscription.entity';
 import { Billing } from '../entities/billing.entity';
 import { SubscriptionStatus, SubscriptionCadence } from '../../common/enums';
+import { AuditService } from '../../audit/audit.service';
 import {
   CreateSubscriptionPlanDto,
   UpdateSubscriptionPlanDto,
@@ -46,6 +47,7 @@ export class SubscriptionService {
     private readonly subscriptionRepository: Repository<PatientSubscription>,
     @InjectRepository(Billing)
     private readonly billingRepository: Repository<Billing>,
+    private readonly auditService: AuditService,
   ) {}
 
   /**
@@ -332,6 +334,160 @@ export class SubscriptionService {
     subscription.currency = newPlan.currency;
 
     return this.subscriptionRepository.save(subscription);
+  }
+
+  // Subscription Lifecycle Management
+
+  async cancelSubscription(
+    subscriptionId: string,
+    reason?: string,
+    immediate = false,
+    tenantId?: string,
+  ): Promise<PatientSubscription> {
+    const subscription = await this.findSubscriptionForTenant(subscriptionId, tenantId);
+
+    const cancellableStatuses: SubscriptionStatus[] = [
+      SubscriptionStatus.ACTIVE,
+      SubscriptionStatus.SUSPENDED,
+    ];
+
+    if (!cancellableStatuses.includes(subscription.status)) {
+      throw new BadRequestException(
+        `Cannot cancel subscription in status '${subscription.status}'`,
+      );
+    }
+
+    const previousStatus = subscription.status;
+    const now = new Date();
+
+    if (immediate) {
+      subscription.status = SubscriptionStatus.CANCELLED;
+      subscription.autoRenew = false;
+      subscription.cancelledAt = now;
+      subscription.endDate = now;
+      subscription.nextBillingDate = null;
+    } else {
+      subscription.autoRenew = false;
+      subscription.cancelledAt = now;
+      subscription.endDate = subscription.currentPeriodEnd;
+      subscription.nextBillingDate = null;
+    }
+
+    subscription.cancellationReason = reason ?? null;
+
+    const saved = await this.subscriptionRepository.save(subscription);
+
+    await this.recordLifecycleAudit('subscription.cancelled', saved, tenantId, {
+      previousStatus,
+      newStatus: saved.status,
+      immediate,
+      reason: reason ?? null,
+      endDate: saved.endDate,
+    });
+
+    return saved;
+  }
+
+  async suspendSubscription(
+    subscriptionId: string,
+    reason?: string,
+    tenantId?: string,
+  ): Promise<PatientSubscription> {
+    const subscription = await this.findSubscriptionForTenant(subscriptionId, tenantId);
+
+    if (subscription.status !== SubscriptionStatus.ACTIVE) {
+      throw new BadRequestException(
+        `Cannot suspend subscription in status '${subscription.status}'; only ACTIVE subscriptions can be suspended`,
+      );
+    }
+
+    const previousStatus = subscription.status;
+
+    subscription.status = SubscriptionStatus.SUSPENDED;
+    subscription.suspensionReason = reason ?? null;
+    subscription.suspendedAt = new Date();
+
+    const saved = await this.subscriptionRepository.save(subscription);
+
+    await this.recordLifecycleAudit('subscription.suspended', saved, tenantId, {
+      previousStatus,
+      newStatus: saved.status,
+      reason: reason ?? null,
+    });
+
+    return saved;
+  }
+
+  async reactivateSubscription(
+    subscriptionId: string,
+    tenantId?: string,
+  ): Promise<PatientSubscription> {
+    const subscription = await this.findSubscriptionForTenant(subscriptionId, tenantId);
+
+    if (subscription.status !== SubscriptionStatus.SUSPENDED) {
+      throw new BadRequestException(
+        `Cannot reactivate subscription in status '${subscription.status}'; only SUSPENDED subscriptions can be reactivated`,
+      );
+    }
+
+    const previousStatus = subscription.status;
+
+    subscription.status = SubscriptionStatus.ACTIVE;
+    subscription.suspensionReason = null;
+    subscription.suspendedAt = null;
+
+    const saved = await this.subscriptionRepository.save(subscription);
+
+    await this.recordLifecycleAudit('subscription.reactivated', saved, tenantId, {
+      previousStatus,
+      newStatus: saved.status,
+    });
+
+    return saved;
+  }
+
+  private async findSubscriptionForTenant(
+    subscriptionId: string,
+    tenantId?: string,
+  ): Promise<PatientSubscription> {
+    const where: FindOptionsWhere<PatientSubscription> = { id: subscriptionId };
+
+    if (tenantId) {
+      where.tenantId = tenantId;
+    }
+
+    const subscription = await this.subscriptionRepository.findOne({
+      where,
+      relations: ['plan'],
+    });
+
+    if (!subscription) {
+      throw new NotFoundException(`Subscription with ID ${subscriptionId} not found`);
+    }
+
+    return subscription;
+  }
+
+  private async recordLifecycleAudit(
+    action: string,
+    subscription: PatientSubscription,
+    tenantId: string | undefined,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      await this.auditService.log({
+        action,
+        entityType: 'PatientSubscription',
+        entityId: subscription.id,
+        tenantId: tenantId ?? subscription.tenantId,
+        patientId: subscription.patientId,
+        details,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to record audit log for ${action} on subscription ${subscription.id}: ${(error as Error).message}`,
+      );
+    }
   }
 
   private calculatePeriodEnd(start: Date, cadence: SubscriptionCadence): Date {

@@ -59,6 +59,20 @@ async function bootstrap() {
   app.useLogger(app.get(Logger));
   app.flushLogs();
 
+  // Safety net: log unhandled rejections instead of letting Node terminate the process.
+  // Root causes must still be fixed (e.g. by awaiting async calls).
+  const appLogger = app.get(Logger);
+  process.on('unhandledRejection', (reason: unknown) => {
+    if (reason instanceof Error) {
+      appLogger.error(
+        { err: reason, stack: reason.stack },
+        `Unhandled promise rejection: ${reason.message}`,
+      );
+    } else {
+      appLogger.error({ reason }, `Unhandled promise rejection: ${String(reason)}`);
+    }
+  });
+
   if (trustProxy === true && process.env.NODE_ENV === 'production') {
     app
       .get(Logger)

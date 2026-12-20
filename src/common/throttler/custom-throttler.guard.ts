@@ -4,7 +4,6 @@ import { ThrottlerGuard, ThrottlerException } from '@nestjs/throttler';
 import { THROTTLER_LIMIT, THROTTLER_TTL, THROTTLER_CATEGORY } from './throttler.decorator';
 import { PLAN_MULTIPLIERS, TenantSubscriptionPlan } from './throttler.config';
 import { Request, Response } from 'express';
-import { TenantConfigService } from '../../tenant-config/services/tenant-config.service';
 
 /**
  * Per-category rate limits.
@@ -25,7 +24,6 @@ export class CustomThrottlerGuard extends ThrottlerGuard {
     protected readonly options: any,
     protected readonly storageService: any,
     protected readonly reflector: Reflector,
-    private readonly tenantConfigService: TenantConfigService,
   ) {
     super(options, storageService, reflector);
   }
@@ -54,11 +52,12 @@ export class CustomThrottlerGuard extends ThrottlerGuard {
     return `ip:${this.ipFrom(req)}`;
   }
 
+  /**
+   * Resolve the client IP from Express's `req.ip`, which honours the
+   * configured `trust proxy` setting. Never parse client-controlled
+   * headers such as `X-Forwarded-For` / `X-Real-IP` directly.
+   */
   private ipFrom(req: Request): string {
-    const fwd = req.headers['x-forwarded-for'];
-    if (fwd) return (Array.isArray(fwd) ? fwd[0] : fwd).split(',')[0].trim();
-    const real = req.headers['x-real-ip'];
-    if (real) return Array.isArray(real) ? real[0] : real;
     return req.ip || req.socket?.remoteAddress || 'unknown';
   }
 
@@ -86,23 +85,31 @@ export class CustomThrottlerGuard extends ThrottlerGuard {
       : 'starter';
     const multiplier = PLAN_MULTIPLIERS[plan] ?? 1;
 
-    // 3. Build tenant-aware, per-endpoint Redis key
-    const tenantId       = (request.headers as any)['x-tenant-id'] ?? 'global';
+    // 3. Build tenant-aware, per-endpoint Redis key.
+    // The tenant is derived only from the authenticated user's
+    // organizationId claim — never from client-supplied headers such as
+    // `x-tenant-id`, which a caller could rotate to reset the counter.
+    const tenantId: string = isAuthenticated
+      ? ((request as any).user?.organizationId ?? 'global')
+      : 'global';
 
-    // Fetch tenant‑specific overrides
-    const tenantLimit = await this.tenantConfigService.getRateLimit(tenantId, category);
-    const tenantWindow = await this.tenantConfigService.getRateWindow(tenantId, category);
-
-    const limit = explicitLimit ?? (tenantLimit ?? Math.round(baseLimit * multiplier));
-    const ttl   = explicitTtl ?? (tenantWindow ?? 60_000);
+    const limit = explicitLimit ?? Math.round(baseLimit * multiplier);
+    const ttl   = explicitTtl ?? 60_000;
+    const blockDuration = ttl;
 
     const controllerName = classRef.name;
     const methodName     = handler.name;
     const tracker        = await this.getTracker(request);
     const key            = `throttle:${category}:${tenantId}:${controllerName}:${methodName}:${tracker}`;
 
-    // 4. Increment counter and compute headers
-    const { totalHits, timeToExpire } = await this.storageService.increment(key, ttl);
+    // 4. Increment counter and compute headers (throttler v6 five-argument signature)
+    const { totalHits, timeToExpire } = await this.storageService.increment(
+      key,
+      ttl,
+      limit,
+      blockDuration,
+      'default',
+    );
     const remaining  = Math.max(0, limit - totalHits);
     const resetTime  = Math.ceil(Date.now() / 1000) + Math.ceil(timeToExpire / 1000);
 
