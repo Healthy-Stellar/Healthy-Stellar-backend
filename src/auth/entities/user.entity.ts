@@ -41,7 +41,7 @@ export class User {
   @Column({ unique: true })
   email: string;
 
-  @Column()
+  @Column({ select: false })
   passwordHash: string;
 
   @Column({ nullable: true })
@@ -71,7 +71,7 @@ export class User {
   @Column({ default: false })
   mfaEnabled: boolean;
 
-  @Column({ nullable: true })
+  @Column({ nullable: true, select: false })
   mfaSecret: string;
 
   @Column({ nullable: true })
