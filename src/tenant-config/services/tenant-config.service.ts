@@ -308,6 +308,53 @@ export class TenantConfigService {
     return value === true;
   }
 
+  /**
+   * Get a per-tenant rate-limit override for the given category.
+   * Returns null when no override is configured (caller falls back to defaults).
+   * Never throws; safe for unknown tenants.
+   */
+  async getRateLimit(tenantId: string, category: string): Promise<number | null> {
+    return this.getRateLimitOverride(tenantId, category, 'limit');
+  }
+
+  /**
+   * Get a per-tenant rate-limit window override (in ms) for the given category.
+   * Returns null when no override is configured (caller falls back to defaults).
+   * Never throws; safe for unknown tenants.
+   */
+  async getRateWindow(tenantId: string, category: string): Promise<number | null> {
+    return this.getRateLimitOverride(tenantId, category, 'window');
+  }
+
+  private async getRateLimitOverride(
+    tenantId: string,
+    category: string,
+    field: 'limit' | 'window',
+  ): Promise<number | null> {
+    try {
+      const safeTenantId = tenantId || GLOBAL_TENANT_ID;
+      const safeCategory = (category || 'default').toLowerCase();
+      const key = `RATE_LIMIT_${safeCategory.toUpperCase()}_${field.toUpperCase()}`;
+
+      const value = await this.get<any>(safeTenantId, key);
+      if (value === null || value === undefined || value === '') {
+        return null;
+      }
+
+      const numeric = typeof value === 'number' ? value : Number(value);
+      if (!Number.isFinite(numeric) || numeric <= 0) {
+        return null;
+      }
+
+      return numeric;
+    } catch (error) {
+      this.logger.warn(
+        `Failed to resolve rate limit override (${field}) for tenant=${this.sanitizeForLog(tenantId)}, category=${category}`,
+      );
+      return null;
+    }
+  }
+
   // Private helper methods
 
   /**

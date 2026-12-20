@@ -125,9 +125,9 @@ export const SubscriptionsTimedOutCounter = makeCounterProvider({
   labelNames: ['connection_id', 'subscription_type'],
 });
 
-/** subscriptions_active — gauge tracking live GraphQL subscription iterators */
-export const SubscriptionsActiveGauge = makeGaugeProvider({
-  name: 'subscriptions_active',
+/** graphql_subscription_iterators_active — gauge tracking live GraphQL subscription iterators (unlabelled) */
+export const GraphqlSubscriptionIteratorsActiveGauge = makeGaugeProvider({
+  name: 'graphql_subscription_iterators_active',
   help: 'Current number of live GraphQL subscription iterators',
 });
 
@@ -189,6 +189,8 @@ export class CustomMetricsService {
     public activeProvidersGauge: Gauge<string>,
     @InjectMetric('subscriptions_active')
     public subscriptionsActiveGauge: Gauge<string>,
+    @InjectMetric('graphql_subscription_iterators_active')
+    public graphqlSubscriptionIteratorsActiveGauge: Gauge<string>,
 
     // Stellar recovery metrics
     @InjectMetric('stellar_tx_attempts_total')

@@ -4,6 +4,7 @@ import {
   Column,
   CreateDateColumn,
   UpdateDateColumn,
+  Index,
 } from 'typeorm';
 
 export enum ExportJobStatus {
@@ -24,6 +25,11 @@ export enum ExportScope {
 export class BulkExportJob {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  /** Tenant that owns this export job; used to scope reads, cancels and resource filtering. */
+  @Index()
+  @Column({ type: 'varchar', nullable: false })
+  tenantId: string;
 
   @Column()
   requesterId: string;

@@ -24,6 +24,7 @@ import {
   ActivePatientsTotalGauge,
   ActiveProvidersTotalGauge,
   SubscriptionsActiveGauge,
+  GraphqlSubscriptionIteratorsActiveGauge,
   StellarTxAttemptsCounter,
   StellarTxRetriesCounter,
   StellarTxFailuresCounter,
@@ -86,6 +87,7 @@ import { QUEUE_NAMES } from '../queues/queue.constants';
     ActivePatientsTotalGauge,
     ActiveProvidersTotalGauge,
     SubscriptionsActiveGauge,
+    GraphqlSubscriptionIteratorsActiveGauge,
     // Stellar recovery metric providers
     StellarTxAttemptsCounter,
     StellarTxRetriesCounter,

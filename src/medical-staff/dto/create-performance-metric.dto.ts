@@ -1,3 +1,5 @@
+import { IsString, IsNumber, Min, IsDateString, IsOptional } from 'class-validator';
+
 export class CreatePerformanceMetricDto {
   @IsString()
   doctorId: string;

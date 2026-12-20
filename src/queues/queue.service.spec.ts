@@ -3,6 +3,9 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { QueueService } from './queue.service';
 import { QUEUE_NAMES, JOB_TYPES, JOB_STATUS } from './queue.constants';
 import { NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { firstValueFrom, toArray } from 'rxjs';
 import { TracingService } from '../common/services/tracing.service';
 
 describe('QueueService', () => {
@@ -14,6 +17,7 @@ describe('QueueService', () => {
   let mockEmailQueue: any;
   let mockReportsQueue: any;
   let mockTracingService: any;
+  let eventEmitter: EventEmitter2;
 
   beforeEach(async () => {
     // Mock queues
@@ -52,6 +56,8 @@ describe('QueueService', () => {
       getJobs: jest.fn(),
       getJob: jest.fn(),
     };
+
+    eventEmitter = new EventEmitter2();
 
     // Mock tracing service
     mockTracingService = {
@@ -97,6 +103,11 @@ describe('QueueService', () => {
         {
           provide: TracingService,
           useValue: mockTracingService,
+        },
+        { provide: EventEmitter2, useValue: eventEmitter },
+        {
+          provide: ConfigService,
+          useValue: { getOrThrow: jest.fn().mockReturnValue('test-queue-hmac-secret') },
         },
       ],
     }).compile();
@@ -227,215 +238,299 @@ describe('QueueService', () => {
     });
   });
 
-  describe('getJobStatusById', () => {
-    it('should return job status when found', async () => {
-      const mockJob = {
-        id: 'job-001',
-        data: { correlationId: 'corr-789' },
-        _state: 'active',
-        _progress: 50,
-        attemptsMade: 0,
-        timestamp: Date.now(),
-        processedOn: Date.now(),
-        finishedOn: null,
-        failedReason: null,
-        returnvalue: null,
-      };
+  // ── Authorized status lookups (#1379 / #1528) ──────────────────────────────
 
-      mockContractWritesQueue.getJob.mockResolvedValue(mockJob);
-      mockStellarQueue.getJob.mockResolvedValue(null);
-      mockIpfsQueue.getJob.mockResolvedValue(null);
+  const OWNER = { userId: 'user-1', tenantId: 'tenant-a' };
+  const SAME_TENANT_OTHER_USER = { userId: 'user-2', tenantId: 'tenant-a' };
+  const TENANT_ADMIN = { userId: 'admin-1', tenantId: 'tenant-a', isAdmin: true };
+  const OTHER_TENANT_ADMIN = { userId: 'admin-9', tenantId: 'tenant-b', isAdmin: true };
 
-      const result = await service.getJobStatusById('job-001');
+  const makeJob = (
+    overrides: {
+      id?: string;
+      state?: string;
+      data?: Record<string, any>;
+      progress?: number;
+      attemptsMade?: number;
+      failedReason?: string | null;
+      returnvalue?: any;
+      timestamp?: number;
+      processedOn?: number | null;
+      finishedOn?: number | null;
+    } = {},
+  ): any => ({
+    id: overrides.id ?? 'job-001',
+    data: {
+      correlationId: 'corr-789',
+      initiatedBy: OWNER.userId,
+      tenantId: OWNER.tenantId,
+      ...overrides.data,
+    },
+    getState: jest.fn().mockResolvedValue(overrides.state ?? 'active'),
+    progress: overrides.progress ?? 50,
+    attemptsMade: overrides.attemptsMade ?? 0,
+    timestamp: overrides.timestamp ?? 1_000_000,
+    processedOn: overrides.processedOn ?? 1_000_005,
+    finishedOn: overrides.finishedOn ?? null,
+    failedReason: overrides.failedReason ?? null,
+    returnvalue: overrides.returnvalue ?? null,
+  });
+
+  const allQueues = () => [
+    mockContractWritesQueue,
+    mockStellarQueue,
+    mockIpfsQueue,
+    mockEventIndexingQueue,
+    mockEmailQueue,
+    mockReportsQueue,
+  ];
+
+  /** Put `job` in the contract-writes queue and leave every other queue empty. */
+  const holdJob = (job: any | null) => {
+    for (const q of allQueues()) {
+      q.getJob.mockResolvedValue(null);
+      q.getJobs.mockResolvedValue([]);
+    }
+    if (job) {
+      mockContractWritesQueue.getJob.mockImplementation(async (id: string) =>
+        id === job.id ? job : null,
+      );
+      mockContractWritesQueue.getJobs.mockResolvedValue([job]);
+    }
+  };
+
+  describe('getAuthorizedJobStatusById', () => {
+    it('returns status, result and error to the job owner', async () => {
+      holdJob(makeJob({ state: 'completed', progress: 100, returnvalue: { txHash: 'h' } }));
+
+      const result = await service.getAuthorizedJobStatusById('job-001', OWNER);
 
       expect(result).toEqual(
         expect.objectContaining({
           jobId: 'job-001',
           correlationId: 'corr-789',
-          status: JOB_STATUS.PROCESSING,
-          progress: 50,
+          status: JOB_STATUS.COMPLETED,
+          progress: 100,
+          result: { txHash: 'h' },
+          error: null,
         }),
       );
     });
 
-    it('should throw NotFoundException when job not found in any queue', async () => {
-      mockContractWritesQueue.getJob.mockResolvedValue(null);
-      mockStellarQueue.getJob.mockResolvedValue(null);
-      mockIpfsQueue.getJob.mockResolvedValue(null);
-      mockEventIndexingQueue.getJob.mockResolvedValue(null);
-      mockEmailQueue.getJob.mockResolvedValue(null);
-      mockReportsQueue.getJob.mockResolvedValue(null);
+    it('404s for another user in the same tenant', async () => {
+      holdJob(makeJob());
+      await expect(
+        service.getAuthorizedJobStatusById('job-001', SAME_TENANT_OTHER_USER),
+      ).rejects.toThrow(NotFoundException);
+    });
 
-      await expect(service.getJobStatusById('non-existent')).rejects.toThrow(
+    it('404s for the owner id presented under a different tenant', async () => {
+      holdJob(makeJob());
+      await expect(
+        service.getAuthorizedJobStatusById('job-001', {
+          userId: OWNER.userId,
+          tenantId: 'tenant-b',
+        }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('lets an admin of the job tenant see status metadata only', async () => {
+      holdJob(makeJob({ state: 'failed', failedReason: 'boom', returnvalue: { secret: 1 } }));
+
+      const result = await service.getAuthorizedJobStatusById('job-001', TENANT_ADMIN);
+
+      expect(result.status).toBe(JOB_STATUS.FAILED);
+      expect(result).not.toHaveProperty('result');
+      expect(result).not.toHaveProperty('error');
+    });
+
+    it('404s for an admin of another tenant', async () => {
+      holdJob(makeJob());
+      await expect(
+        service.getAuthorizedJobStatusById('job-001', OTHER_TENANT_ADMIN),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('404s for a caller without identity, and for jobs dispatched without an owner', async () => {
+      holdJob(makeJob());
+      await expect(service.getAuthorizedJobStatusById('job-001', {})).rejects.toThrow(
+        NotFoundException,
+      );
+
+      holdJob(makeJob({ data: { initiatedBy: undefined } }));
+      await expect(service.getAuthorizedJobStatusById('job-001', OWNER)).rejects.toThrow(
         NotFoundException,
       );
     });
 
-    it('should map job states correctly', async () => {
-      const testCases = [
-        { state: 'waiting', expected: JOB_STATUS.PENDING },
-        { state: 'active', expected: JOB_STATUS.PROCESSING },
-        { state: 'completed', expected: JOB_STATUS.COMPLETED },
-        { state: 'failed', expected: JOB_STATUS.FAILED },
+    it('404s when the job is in no queue, and tolerates a queue erroring', async () => {
+      holdJob(null);
+      mockStellarQueue.getJob.mockRejectedValue(new Error('redis down'));
+
+      await expect(service.getAuthorizedJobStatusById('missing', OWNER)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('maps BullMQ states to public statuses', async () => {
+      const cases = [
+        ['waiting', JOB_STATUS.PENDING],
+        ['delayed', JOB_STATUS.PENDING],
+        ['active', JOB_STATUS.PROCESSING],
+        ['completed', JOB_STATUS.COMPLETED],
+        ['failed', JOB_STATUS.FAILED],
       ];
-
-      for (const { state, expected } of testCases) {
-        const mockJob = {
-          id: 'job-001',
-          data: { correlationId: 'corr-test' },
-          _state: state,
-          _progress: 0,
-          attemptsMade: 0,
-          timestamp: Date.now(),
-          processedOn: null,
-          finishedOn: null,
-          failedReason: null,
-          returnvalue: null,
-        };
-
-        mockContractWritesQueue.getJob.mockResolvedValue(mockJob);
-
-        const result = await service.getJobStatusById('job-001');
-
+      for (const [state, expected] of cases) {
+        holdJob(makeJob({ state }));
+        const result = await service.getAuthorizedJobStatusById('job-001', OWNER);
         expect(result.status).toBe(expected);
-
-        mockContractWritesQueue.getJob.mockResolvedValue(null);
       }
     });
-  });
 
-  describe('getJobStatus (by correlation ID)', () => {
-    it('should find job by correlation ID', async () => {
-      const mockJob = {
-        id: 'job-002',
-        data: { correlationId: 'corr-search' },
-        getState: jest.fn().mockResolvedValue('completed'),
-        _state: 'completed',
-        _progress: 100,
-        attemptsMade: 1,
-        timestamp: Date.now(),
-        processedOn: Date.now(),
-        finishedOn: Date.now(),
-        failedReason: null,
-        returnvalue: { status: 'success' },
-      };
+    it('includes the failure reason for the owner of a failed job', async () => {
+      holdJob(makeJob({ state: 'failed', failedReason: 'Contract call timeout', attemptsMade: 3 }));
 
-      mockContractWritesQueue.getJobs.mockResolvedValue([
-        mockJob,
-        { id: 'job-other', data: { correlationId: 'corr-other' } },
-      ]);
-      mockStellarQueue.getJobs.mockResolvedValue([]);
-
-      const result = await service.getJobStatus('corr-search');
-
-      expect(result).toEqual(
-        expect.objectContaining({
-          jobId: 'job-002',
-          correlationId: 'corr-search',
-          status: JOB_STATUS.COMPLETED,
-          progress: 100,
-        }),
-      );
-    });
-
-    it('should search through all queues', async () => {
-      const mockJob = {
-        id: 'job-ipfs',
-        data: { correlationId: 'corr-ipfs-search' },
-        _state: 'completed',
-        _progress: 100,
-        attemptsMade: 0,
-        timestamp: Date.now(),
-        processedOn: Date.now(),
-        finishedOn: Date.now(),
-        failedReason: null,
-        returnvalue: null,
-      };
-
-      // Set up all queues to return empty except IPFS queue
-      mockContractWritesQueue.getJobs.mockResolvedValue([]);
-      mockStellarQueue.getJobs.mockResolvedValue([]);
-      mockEventIndexingQueue.getJobs.mockResolvedValue([]);
-      mockEmailQueue.getJobs.mockResolvedValue([]);
-      mockReportsQueue.getJobs.mockResolvedValue([]);
-      mockIpfsQueue.getJobs.mockResolvedValue([mockJob]);
-
-      const result = await service.getJobStatus('corr-ipfs-search');
-
-      expect(result).toEqual(
-        expect.objectContaining({
-          jobId: 'job-ipfs',
-          correlationId: 'corr-ipfs-search',
-        }),
-      );
-    });
-
-    it('should throw when no jobs found by correlation ID', async () => {
-      mockContractWritesQueue.getJobs.mockResolvedValue([]);
-      mockStellarQueue.getJobs.mockResolvedValue([]);
-      mockIpfsQueue.getJobs.mockResolvedValue([]);
-      mockEventIndexingQueue.getJobs.mockResolvedValue([]);
-      mockEmailQueue.getJobs.mockResolvedValue([]);
-      mockReportsQueue.getJobs.mockResolvedValue([]);
-
-      await expect(
-        service.getJobStatus('corr-not-found'),
-      ).rejects.toThrow(NotFoundException);
-    });
-  });
-
-  describe('Job status response building', () => {
-    it('should build complete status response with all fields', async () => {
-      const mockJob = {
-        id: 'job-complete',
-        data: { correlationId: 'corr-complete' },
-        _state: 'completed',
-        _progress: 100,
-        attemptsMade: 2,
-        timestamp: 1000000,
-        processedOn: 1000005,
-        finishedOn: 1000010,
-        failedReason: null,
-        returnvalue: { status: 'success', txHash: 'hash123' },
-      };
-
-      mockContractWritesQueue.getJob.mockResolvedValue(mockJob);
-
-      const result = await service.getJobStatusById('job-complete');
-
-      expect(result).toHaveProperty('jobId', 'job-complete');
-      expect(result).toHaveProperty('correlationId', 'corr-complete');
-      expect(result).toHaveProperty('status', JOB_STATUS.COMPLETED);
-      expect(result).toHaveProperty('progress', 100);
-      expect(result).toHaveProperty('attempts', 2);
-      expect(result).toHaveProperty('error', null);
-      expect(result).toHaveProperty('result');
-      expect(result).toHaveProperty('createdAt');
-      expect(result).toHaveProperty('startedAt');
-      expect(result).toHaveProperty('completedAt');
-    });
-
-    it('should include error reason when job fails', async () => {
-      const mockJob = {
-        id: 'job-failed',
-        data: { correlationId: 'corr-failed' },
-        _state: 'failed',
-        _progress: 50,
-        attemptsMade: 3,
-        timestamp: 1000000,
-        processedOn: 1000005,
-        finishedOn: 1000015,
-        failedReason: 'Contract call timeout',
-        returnvalue: null,
-      };
-
-      mockContractWritesQueue.getJob.mockResolvedValue(mockJob);
-
-      const result = await service.getJobStatusById('job-failed');
+      const result = await service.getAuthorizedJobStatusById('job-001', OWNER);
 
       expect(result.status).toBe(JOB_STATUS.FAILED);
       expect(result.error).toBe('Contract call timeout');
       expect(result.result).toBeNull();
+      expect(result.attempts).toBe(3);
+    });
+
+    it('never exposes the job params', async () => {
+      holdJob(makeJob({ data: { params: { patientId: 'p-1' } } }));
+      const result = await service.getAuthorizedJobStatusById('job-001', OWNER);
+      expect(result).not.toHaveProperty('params');
+      expect(JSON.stringify(result)).not.toContain('p-1');
+    });
+  });
+
+  describe('getAuthorizedJobStatus (by correlation ID)', () => {
+    it("finds the owner's job in whichever queue holds it", async () => {
+      holdJob(null);
+      mockIpfsQueue.getJobs.mockResolvedValue([
+        makeJob({ id: 'job-ipfs', data: { correlationId: 'corr-ipfs' }, state: 'completed' }),
+      ]);
+
+      const result = await service.getAuthorizedJobStatus('corr-ipfs', OWNER);
+
+      expect(result).toEqual(
+        expect.objectContaining({ jobId: 'job-ipfs', correlationId: 'corr-ipfs' }),
+      );
+    });
+
+    it('404s for another user in the same tenant', async () => {
+      holdJob(makeJob());
+      await expect(
+        service.getAuthorizedJobStatus('corr-789', SAME_TENANT_OTHER_USER),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('404s when no job has the correlation ID', async () => {
+      holdJob(makeJob());
+      await expect(service.getAuthorizedJobStatus('corr-nope', OWNER)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('deprecated unscoped lookups', () => {
+    it('getJobStatusById / getJobStatus without a caller report every job as not found', async () => {
+      holdJob(makeJob());
+      await expect(service.getJobStatusById('job-001')).rejects.toThrow(NotFoundException);
+      await expect(service.getJobStatus('corr-789')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('subscribeToAuthorizedJob', () => {
+    const eventName = 'job.job-001.status';
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('rejects before any stream exists when the caller may not see the job', async () => {
+      holdJob(makeJob());
+
+      await expect(
+        service.subscribeToAuthorizedJob('job-001', SAME_TENANT_OTHER_USER),
+      ).rejects.toThrow(NotFoundException);
+      expect(eventEmitter.listenerCount(eventName)).toBe(0);
+    });
+
+    it('emits the current status and completes at once for a finished job', async () => {
+      holdJob(makeJob({ state: 'completed' }));
+
+      const stream = await service.subscribeToAuthorizedJob('job-001', OWNER);
+      const statuses = await firstValueFrom(stream.pipe(toArray()));
+
+      expect(statuses.map((s) => s.status)).toEqual([JOB_STATUS.COMPLETED]);
+      expect(eventEmitter.listenerCount(eventName)).toBe(0);
+    });
+
+    it('streams lifecycle updates and completes when the job ends', async () => {
+      const job = makeJob({ state: 'active' });
+      holdJob(job);
+
+      const stream = await service.subscribeToAuthorizedJob('job-001', OWNER);
+      const seen: string[] = [];
+      let completed = false;
+      stream.subscribe({ next: (s) => seen.push(s.status), complete: () => (completed = true) });
+      await flush();
+
+      job.getState.mockResolvedValue('completed');
+      eventEmitter.emit(eventName, { jobId: 'job-001', status: 'COMPLETED' });
+      await flush();
+
+      expect(seen[0]).toBe(JOB_STATUS.PROCESSING);
+      expect(seen[seen.length - 1]).toBe(JOB_STATUS.COMPLETED);
+      expect(completed).toBe(true);
+      expect(eventEmitter.listenerCount(eventName)).toBe(0);
+    });
+
+    it('reports the terminal event even when the finished job was already removed', async () => {
+      holdJob(makeJob({ state: 'active' }));
+
+      const stream = await service.subscribeToAuthorizedJob('job-001', OWNER);
+      const seen: any[] = [];
+      let completed = false;
+      stream.subscribe({ next: (s) => seen.push(s), complete: () => (completed = true) });
+      await flush();
+
+      holdJob(null); // removeOnComplete
+      eventEmitter.emit(eventName, { status: 'COMPLETED', result: { ok: true } });
+      await flush();
+
+      const last = seen[seen.length - 1];
+      expect(last.status).toBe(JOB_STATUS.COMPLETED);
+      expect(last.result).toEqual({ ok: true });
+      expect(completed).toBe(true);
+    });
+
+    it('does not leak the result to a tenant admin when the job was removed', async () => {
+      holdJob(makeJob({ state: 'active' }));
+
+      const stream = await service.subscribeToAuthorizedJob('job-001', TENANT_ADMIN);
+      const seen: any[] = [];
+      stream.subscribe({ next: (s) => seen.push(s) });
+      await flush();
+
+      holdJob(null);
+      eventEmitter.emit(eventName, { status: 'COMPLETED', result: { secret: 1 } });
+      await flush();
+
+      expect(seen[seen.length - 1].status).toBe(JOB_STATUS.COMPLETED);
+      expect(seen[seen.length - 1]).not.toHaveProperty('result');
+    });
+
+    it('removes its event listener when the client unsubscribes', async () => {
+      holdJob(makeJob({ state: 'active' }));
+
+      const stream = await service.subscribeToAuthorizedJob('job-001', OWNER);
+      const subscription = stream.subscribe();
+      await flush();
+      expect(eventEmitter.listenerCount(eventName)).toBe(1);
+
+      subscription.unsubscribe();
+      expect(eventEmitter.listenerCount(eventName)).toBe(0);
     });
   });
 });
