@@ -16,6 +16,9 @@ import {
   RoomBooking,
   SurgicalChecklist,
   SurgicalChecklistItem,
+  SurgicalChecklistPhase,
+  SURGICAL_CHECKLIST_PHASE_ORDER,
+  PRE_INCISION_CHECKLIST_PHASES,
   CaseStatus,
   RoomStatus,
   EquipmentStatus,
@@ -150,13 +153,19 @@ export class SurgicalService {
       throw new BadRequestException(`Cannot start surgery with status ${surgicalCase.status}`);
     }
 
-    const checklist = await this.checklistRepository.findOne({
-      where: { surgicalCaseId: id },
+    // WHO gate: sign-in and time-out must both be complete before incision.
+    const checklists = await this.checklistRepository.find({
+      where: { surgicalCaseId: id, phase: In([...PRE_INCISION_CHECKLIST_PHASES]) },
+    });
+    const incompletePhases = PRE_INCISION_CHECKLIST_PHASES.filter((phase) => {
+      const checklist = checklists.find((c) => c.phase === phase);
+      return !checklist || !checklist.isComplete || !this.isChecklistComplete(checklist.items);
     });
 
-    if (!checklist || !this.isChecklistComplete(checklist.items) || !checklist.isComplete) {
+    if (incompletePhases.length > 0) {
       throw new BadRequestException(
-        'Cannot start surgery until the pre-operative checklist is 100% complete',
+        'Cannot start surgery until the surgical safety checklist sign-in and time-out ' +
+          `phases are complete (incomplete: ${incompletePhases.join(', ')})`,
       );
     }
 
@@ -283,19 +292,20 @@ export class SurgicalService {
   }
 
   /**
-   * Submit or update the pre-operative checklist for a surgical case.
-   * Creates the checklist on first submission; subsequent calls update the
-   * existing checklist's items (e.g. as individual items get checked off by
-   * different OR nurses/surgeons over time).
+   * Submit or update one phase (sign-in, time-out or sign-out) of the WHO
+   * surgical safety checklist for a case. Creates the phase's checklist on
+   * first submission; subsequent calls update its items (e.g. as individual
+   * items get checked off by different OR nurses/surgeons over time).
    *
-   * When the update brings the checklist to 100% completion, the checklist
-   * is marked complete, completedBy/completedAt are stamped, and an audit
-   * event is emitted.
+   * When the update brings the phase to 100% completion, it is marked
+   * complete, completedBy/completedAt are stamped, and an audit event is
+   * emitted.
    */
   async submitChecklist(
     surgicalCaseId: string,
     dto: SubmitSurgicalChecklistDto,
     completedByUserId: string,
+    tenantId?: string,
   ): Promise<SurgicalChecklist> {
     const surgicalCase = await this.surgicalCaseRepository.findOne({
       where: { id: surgicalCaseId },
@@ -306,7 +316,7 @@ export class SurgicalService {
     }
 
     let checklist = await this.checklistRepository.findOne({
-      where: { surgicalCaseId },
+      where: { surgicalCaseId, phase: dto.phase },
     });
 
     const now = new Date();
@@ -326,6 +336,8 @@ export class SurgicalService {
     if (!checklist) {
       checklist = this.checklistRepository.create({
         surgicalCaseId,
+        phase: dto.phase,
+        tenantId: tenantId ?? null,
         items,
       });
     } else {
@@ -363,18 +375,20 @@ export class SurgicalService {
     return saved;
   }
 
-  async getChecklistForCase(surgicalCaseId: string): Promise<SurgicalChecklist> {
-    const checklist = await this.checklistRepository.findOne({
+  /** Returns the case's checklist phases that have been started, in WHO order. */
+  async getChecklistForCase(surgicalCaseId: string): Promise<SurgicalChecklist[]> {
+    const checklists = await this.checklistRepository.find({
       where: { surgicalCaseId },
     });
 
-    if (!checklist) {
+    if (checklists.length === 0) {
       throw new NotFoundException(
-        `No pre-operative checklist found for surgical case ${surgicalCaseId}`,
+        `No surgical safety checklist found for surgical case ${surgicalCaseId}`,
       );
     }
 
-    return checklist;
+    const rank = (phase: SurgicalChecklistPhase) => SURGICAL_CHECKLIST_PHASE_ORDER.indexOf(phase);
+    return [...checklists].sort((a, b) => rank(a.phase) - rank(b.phase));
   }
 
   // ==================== OPERATING ROOM MANAGEMENT ====================

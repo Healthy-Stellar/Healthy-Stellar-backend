@@ -13,7 +13,7 @@ import { JobStatusEvent } from './dto/job-status.event';
 /**
  * Wraps a raw PubSub AsyncIterator in an AsyncGenerator that:
  *  1. Registers the subscription with the rate limiter (per-connection limit).
- *  2. Increments the subscriptions_active gauge on entry.
+ *  2. Increments the graphql_subscription_iterators_active gauge on entry.
  *  3. Registers a one-shot 'close' listener on the WebSocket so that when the
  *     client disconnects the iterator is explicitly terminated via return().
  *  4. Decrements the gauge and removes the listener on any exit path
@@ -65,7 +65,7 @@ export class SubscriptionsResolver {
   constructor(
     private readonly subscriptionsService: SubscriptionsService,
     private readonly rateLimiter: SubscriptionRateLimiterService,
-    @InjectMetric('subscriptions_active')
+    @InjectMetric('graphql_subscription_iterators_active')
     private readonly subscriptionsActiveGauge: Gauge<string>,
   ) {}
 

@@ -77,34 +77,29 @@ export class QueueService {
   }
 
   /**
-   * Determine whether the caller may access the given job. Returns true when
-   * the caller initiated the job, or is an admin of the job's tenant.
+   * Determine whether the caller may access the given job:
+   *  - the owner: `job.data.initiatedBy === caller.userId` AND the job belongs
+   *    to the caller's tenant (`job.data.tenantId === caller.tenantId`, where a
+   *    job dispatched without a tenant is only visible to a caller without one);
+   *  - an admin: only jobs of the admin's own tenant.
+   * Everyone else — including other users of the same tenant — is denied.
    */
   private canAccessJob(job: Job, access?: JobAccessContext): boolean {
     const jobOwner = job.data?.initiatedBy;
-    const jobTenant = job.data?.tenantId;
+    const jobTenant = job.data?.tenantId ?? null;
+    const callerTenant = access?.tenantId ?? null;
 
-    if (access?.isAdmin && access.tenantId && jobTenant) {
-      if (access.tenantId === jobTenant) {
-        return true;
-      }
-    }
-
-    if (access?.userId && jobOwner && access.userId === jobOwner) {
+    if (access?.isAdmin && callerTenant && jobTenant && callerTenant === jobTenant) {
       return true;
     }
 
-    return false;
+    return (
+      !!access?.userId && !!jobOwner && access.userId === jobOwner && jobTenant === callerTenant
+    );
   }
 
-  /**
-   * Throw NotFoundException (not Forbidden) when the caller is not allowed to
-   * see the job, so that other users' jobs are indistinguishable from missing.
-   */
-  private assertJobAccess(job: Job, access?: JobAccessContext): void {
-    if (!this.canAccessJob(job, access)) {
-      throw new NotFoundException(`Job with ID ${job.id} not found`);
-    }
+  private isJobOwner(job: Job, access?: JobAccessContext): boolean {
+    return !!access?.userId && access.userId === job.data?.initiatedBy;
   }
 
   /**
@@ -333,14 +328,8 @@ export class QueueService {
     );
   }
 
-  /**
-   * Get job status by job ID
-   */
-  async getJobStatusById(
-    jobId: string,
-    access?: JobAccessContext,
-  ): Promise<any> {
-    const queues = [
+  private get allQueues(): Queue[] {
+    return [
       this.contractWritesQueue,
       this.stellarQueue,
       this.ipfsQueue,
@@ -348,138 +337,172 @@ export class QueueService {
       this.emailQueue,
       this.reportsQueue,
     ];
+  }
 
-    for (const queue of queues) {
+  /** Load a job by ID from whichever queue holds it, or null. */
+  private async findJobById(jobId: string): Promise<Job | null> {
+    for (const queue of this.allQueues) {
       try {
         const job = await queue.getJob(jobId);
-        if (job) {
-          this.assertJobAccess(job, access);
-          return await this.buildJobStatusResponse(job, access);
-        }
+        if (job) return job;
       } catch (error) {
-        if (error instanceof NotFoundException) {
-          throw error;
-        }
         this.logger.debug(
-          `Job ${jobId} not found in queue ${queue.name}`,
+          `Error looking up job ${jobId} in queue ${queue.name}: ${(error as Error).message}`,
         );
       }
     }
-
-    throw new NotFoundException(
-      `Job with ID ${jobId} not found in any queue`,
-    );
+    return null;
   }
 
-  /**
-   * Subscribe to job status updates in real-time
-   */
-  subscribeToJob(jobId: string, access?: JobAccessContext): Observable<any> {
-    return new Observable((subscriber) => {
-      let isUnsubscribed = false;
-
-      // 1. First yield the current status
-      this.getJobStatusById(jobId, access)
-        .then((currentStatus) => {
-          if (isUnsubscribed) return;
-          subscriber.next(currentStatus);
-
-          // If already in a terminal state, close the stream
-          if (
-            currentStatus.status === JOB_STATUS.COMPLETED ||
-            currentStatus.status === JOB_STATUS.FAILED
-          ) {
-            subscriber.complete();
-            return;
-          }
-
-          // 2. Listen to future events for this job
-          const eventName = `job.${jobId}.status`;
-          const listener = (eventData: any) => {
-            if (isUnsubscribed) return;
-            // Fetch fresh status to ensure consistent formatting and accurate data
-            this.getJobStatusById(jobId, access)
-              .then((status) => {
-                if (isUnsubscribed) return;
-                subscriber.next(status);
-                if (
-                  status.status === JOB_STATUS.COMPLETED ||
-                  status.status === JOB_STATUS.FAILED
-                ) {
-                  this.eventEmitter.removeListener(eventName, listener);
-                  subscriber.complete();
-                }
-              })
-              .catch((err) => {
-                // Ignore NotFound in case job was removed quickly
-                if (err instanceof NotFoundException) {
-                  subscriber.complete();
-                } else {
-                  this.logger.error(`Error fetching job status during stream: ${err.message}`);
-                }
-              });
-          };
-
-          this.eventEmitter.on(eventName, listener);
-
-          // Return a teardown function
-          return () => {
-            isUnsubscribed = true;
-            this.eventEmitter.removeListener(eventName, listener);
-          };
-        })
-        .catch((err) => {
-          subscriber.error(err);
-        });
-    });
-  }
-
-  /**
-   * Get job status by correlation ID (legacy support)
-   */
-  async getJobStatus(
-    correlationId: string,
-    access?: JobAccessContext,
-  ): Promise<any> {
-    const queues = [
-      this.contractWritesQueue,
-      this.stellarQueue,
-      this.ipfsQueue,
-      this.eventIndexingQueue,
-      this.emailQueue,
-      this.reportsQueue,
-    ];
-
-    for (const queue of queues) {
+  /** Load a job by the correlation ID it was dispatched with, or null. */
+  private async findJobByCorrelationId(correlationId: string): Promise<Job | null> {
+    for (const queue of this.allQueues) {
       try {
-        const jobs = await queue.getJobs([
-          'waiting',
-          'active',
-          'completed',
-          'failed',
-        ]);
-
-        const job = jobs.find(
-          (j) => j.data.correlationId === correlationId,
-        );
-
-        if (job) {
-          this.assertJobAccess(job, access);
-          return await this.buildJobStatusResponse(job, access);
-        }
+        const jobs = await queue.getJobs(['waiting', 'active', 'completed', 'failed']);
+        const job = jobs.find((j) => j?.data?.correlationId === correlationId);
+        if (job) return job;
       } catch (error) {
-        if (error instanceof NotFoundException) {
-          throw error;
-        }
         this.logger.debug(
           `Error searching jobs in queue ${queue.name}: ${(error as Error).message}`,
         );
       }
     }
+    return null;
+  }
 
-    throw new NotFoundException(
-      `Job with correlation ID ${correlationId} not found`,
-    );
+  /**
+   * Load a job and authorize the caller for it. A job the caller may not see
+   * is reported exactly like a missing one (404), so job IDs of other users
+   * can't be probed.
+   */
+  private async loadAuthorizedJob(jobId: string, caller: JobAccessContext): Promise<Job> {
+    const job = await this.findJobById(jobId);
+    if (!job || !this.canAccessJob(job, caller)) {
+      throw new NotFoundException(`Job with ID ${jobId} not found`);
+    }
+    return job;
+  }
+
+  /**
+   * Status of a job by job ID, for the job's owner (or an admin of its tenant).
+   * @throws NotFoundException when the job doesn't exist or the caller may not see it
+   */
+  async getAuthorizedJobStatusById(jobId: string, caller: JobAccessContext): Promise<any> {
+    const job = await this.loadAuthorizedJob(jobId, caller);
+    return this.buildJobStatusResponse(job, caller);
+  }
+
+  /**
+   * Status of a job by correlation ID, for the job's owner (or an admin of its tenant).
+   * @throws NotFoundException when the job doesn't exist or the caller may not see it
+   */
+  async getAuthorizedJobStatus(correlationId: string, caller: JobAccessContext): Promise<any> {
+    const job = await this.findJobByCorrelationId(correlationId);
+    if (!job || !this.canAccessJob(job, caller)) {
+      throw new NotFoundException(`Job with correlation ID ${correlationId} not found`);
+    }
+    return this.buildJobStatusResponse(job, caller);
+  }
+
+  /**
+   * Live status updates for a job the caller may see.
+   *
+   * Authorization happens before the stream is returned, so an unauthorized
+   * caller gets a 404 rather than an open stream. The stream emits the
+   * current status, then a status per job lifecycle event, and completes when
+   * the job reaches COMPLETED or FAILED (or disappears from the queue).
+   * Unsubscribing removes the event listener.
+   */
+  async subscribeToAuthorizedJob(
+    jobId: string,
+    caller: JobAccessContext,
+  ): Promise<Observable<any>> {
+    const job = await this.loadAuthorizedJob(jobId, caller);
+    const initialStatus = await this.buildJobStatusResponse(job, caller);
+    const isOwner = this.isJobOwner(job, caller);
+    const eventName = `job.${jobId}.status`;
+
+    return new Observable<any>((subscriber) => {
+      let closed = false;
+      let lastStatus = initialStatus;
+      // Serialize refreshes so statuses are emitted in event order.
+      let pending: Promise<void> = Promise.resolve();
+
+      const stop = () => {
+        closed = true;
+        this.eventEmitter.removeListener(eventName, listener);
+      };
+
+      const emit = (status: any) => {
+        if (closed) return;
+        lastStatus = status;
+        subscriber.next(status);
+        if (this.isTerminalStatus(status?.status)) {
+          stop();
+          subscriber.complete();
+        }
+      };
+
+      const refresh = async (event?: { status?: string; result?: unknown; error?: unknown }) => {
+        if (closed) return;
+        try {
+          // Re-check access on every read: ownership is part of the job payload.
+          emit(await this.getAuthorizedJobStatusById(jobId, caller));
+        } catch (err) {
+          if (closed) return;
+          if (!(err instanceof NotFoundException)) {
+            stop();
+            subscriber.error(err);
+            return;
+          }
+          // Jobs are removed on completion (removeOnComplete/removeOnFail), so
+          // the terminal event may arrive after the job is gone: report it from
+          // the event payload instead of leaving the client hanging.
+          if (this.isTerminalStatus(event?.status)) {
+            emit({
+              ...lastStatus,
+              status: event.status,
+              completedAt: lastStatus?.completedAt ?? new Date().toISOString(),
+              ...(isOwner ? { result: event.result ?? null, error: event.error ?? null } : {}),
+            });
+          } else {
+            stop();
+            subscriber.complete();
+          }
+        }
+      };
+
+      const listener = (event?: { status?: string }) => {
+        pending = pending.then(() => refresh(event));
+      };
+
+      this.eventEmitter.on(eventName, listener);
+      emit(initialStatus);
+      // Catch any transition between the initial read and the listener registering.
+      if (!closed) listener();
+
+      return stop;
+    });
+  }
+
+  /**
+   * Get job status by job ID.
+   * @deprecated Use getAuthorizedJobStatusById(); without an access context every job is reported as not found.
+   */
+  async getJobStatusById(jobId: string, access?: JobAccessContext): Promise<any> {
+    return this.getAuthorizedJobStatusById(jobId, access ?? {});
+  }
+
+  /**
+   * Get job status by correlation ID (legacy support).
+   * @deprecated Use getAuthorizedJobStatus(); without an access context every job is reported as not found.
+   */
+  async getJobStatus(correlationId: string, access?: JobAccessContext): Promise<any> {
+    return this.getAuthorizedJobStatus(correlationId, access ?? {});
+  }
+
+  private isTerminalStatus(status: unknown): boolean {
+    return status === JOB_STATUS.COMPLETED || status === JOB_STATUS.FAILED;
   }
 
   /**

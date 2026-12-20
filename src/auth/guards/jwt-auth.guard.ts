@@ -9,10 +9,9 @@ import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
-import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { ALLOW_MFA_PENDING_KEY } from '../decorators/allow-mfa-pending.decorator';
 import { isMfaPendingRejected } from '../services/auth-token.service';
-import { TenantContext } from '../../tenant/context/tenant.context';
 
 interface AuthenticatedUser {
   id?: string;
@@ -31,7 +30,6 @@ export class JwtAuthGuard implements CanActivate {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly reflector: Reflector,
-    private readonly tenantContext: TenantContext,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -79,14 +77,6 @@ export class JwtAuthGuard implements CanActivate {
 
     if (headerTenantId && !isSuperAdmin && headerTenantId !== principalTenantId) {
       throw new ForbiddenException('Access to the requested tenant is denied');
-    }
-
-    const resolvedTenantId = isSuperAdmin
-      ? headerTenantId ?? principalTenantId
-      : principalTenantId;
-
-    if (resolvedTenantId) {
-      this.tenantContext.setTenantId(resolvedTenantId);
     }
 
     return true;

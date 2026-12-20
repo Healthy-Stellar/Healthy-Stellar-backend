@@ -1,9 +1,6 @@
 import { IsString, IsNotEmpty, Matches, IsOptional } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
-import { IsString, IsNotEmpty, Matches, IsOptional } from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-
 export class CreateTenantDto {
   @ApiProperty({ example: 'City Care Hospital' })
   @IsString()

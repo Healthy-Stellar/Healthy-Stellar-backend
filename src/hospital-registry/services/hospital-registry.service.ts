@@ -1,9 +1,40 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { HospitalRegistry } from '../entities/hospital-registry.entity';
 import { CreateHospitalRegistryDto, UpdateHospitalRegistryDto } from '../dto/hospital-registry.dto';
 import { AuditLogService } from '../../common/services/audit-log.service';
+import { UserRole } from '../../users/entities/user.entity';
+
+export interface RegistryActor {
+  id?: string;
+  role?: UserRole | string;
+  tenantId?: string | null;
+}
+
+const UPDATABLE_FIELDS: (keyof UpdateHospitalRegistryDto)[] = [
+  'name',
+  'address',
+  'city',
+  'state',
+  'country',
+  'postalCode',
+  'phone',
+  'email',
+  'website',
+  'contactPerson',
+  'contactPhone',
+  'status',
+  'type',
+  'bedCount',
+  'specialties',
+  'notes',
+];
 
 @Injectable()
 export class HospitalRegistryService {
@@ -13,14 +44,38 @@ export class HospitalRegistryService {
     private readonly auditLogService: AuditLogService,
   ) {}
 
-  async create(dto: CreateHospitalRegistryDto, actorId = 'system'): Promise<HospitalRegistry> {
+  private isSuperAdmin(actor?: RegistryActor): boolean {
+    return actor?.role === UserRole.SUPER_ADMIN;
+  }
+
+  private assertCanWrite(hospital: HospitalRegistry, actor?: RegistryActor): void {
+    if (this.isSuperAdmin(actor)) {
+      return;
+    }
+    const actorTenantId = actor?.tenantId ?? null;
+    const ownerTenantId = (hospital as any).tenantId ?? null;
+    if (!actorTenantId || !ownerTenantId || actorTenantId !== ownerTenantId) {
+      throw new ForbiddenException(
+        'You do not have permission to modify this hospital registry entry',
+      );
+    }
+  }
+
+  async create(
+    dto: CreateHospitalRegistryDto,
+    actorId = 'system',
+    actor?: RegistryActor,
+  ): Promise<HospitalRegistry> {
     const existing = await this.repo.findOne({ where: { licenseNumber: dto.licenseNumber } });
     if (existing) {
       throw new ConflictException(
         `Hospital with license number ${dto.licenseNumber} already registered`,
       );
     }
-    const created = await this.repo.save(this.repo.create(dto));
+    const tenantId = this.isSuperAdmin(actor)
+      ? (dto as any).tenantId ?? null
+      : actor?.tenantId ?? null;
+    const created = await this.repo.save(this.repo.create({ ...dto, tenantId } as any));
     await this.auditLogService.create({
       operation: 'hospital_registry.create',
       entityType: 'HospitalRegistry',
@@ -52,10 +107,20 @@ export class HospitalRegistryService {
     return hospital;
   }
 
-  async update(id: string, dto: UpdateHospitalRegistryDto, actorId = 'system'): Promise<HospitalRegistry> {
+  async update(
+    id: string,
+    dto: UpdateHospitalRegistryDto,
+    actorId = 'system',
+    actor?: RegistryActor,
+  ): Promise<HospitalRegistry> {
     const hospital = await this.findById(id);
+    this.assertCanWrite(hospital, actor);
     const previous = { ...hospital };
-    Object.assign(hospital, dto);
+    for (const field of UPDATABLE_FIELDS) {
+      if (dto[field] !== undefined) {
+        (hospital as any)[field] = dto[field];
+      }
+    }
     const updated = await this.repo.save(hospital);
     await this.auditLogService.create({
       operation: 'hospital_registry.update',
@@ -69,16 +134,47 @@ export class HospitalRegistryService {
     return updated;
   }
 
-  async remove(id: string, actorId = 'system'): Promise<void> {
+  async remove(id: string, actorId = 'system', actor?: RegistryActor): Promise<void> {
     const hospital = await this.findById(id);
+    this.assertCanWrite(hospital, actor);
+    const previous = { ...hospital };
+    const referenced = await this.isReferencedByTransfers(id);
+    if (referenced) {
+      (hospital as any).status = 'inactive';
+      await this.repo.save(hospital);
+      await this.auditLogService.create({
+        operation: 'hospital_registry.deactivate',
+        entityType: 'HospitalRegistry',
+        entityId: id,
+        userId: actorId,
+        oldValues: previous,
+        newValues: { ...hospital },
+        status: 'success',
+      });
+      return;
+    }
     await this.repo.remove(hospital);
     await this.auditLogService.create({
       operation: 'hospital_registry.delete',
       entityType: 'HospitalRegistry',
       entityId: id,
       userId: actorId,
-      oldValues: { ...hospital },
+      oldValues: previous,
       status: 'success',
     });
+  }
+
+  private async isReferencedByTransfers(hospitalId: string): Promise<boolean> {
+    try {
+      const manager = this.repo.manager;
+      const transferRepo = manager.getRepository('Transfer');
+      const count = await transferRepo.count({
+        where: [{ fromHospitalId: hospitalId }, { toHospitalId: hospitalId }] as any,
+      });
+      return count > 0;
+    } catch {
+      // If the Transfer entity is unavailable, fall back to soft-deactivation.
+      return true;
+    }
   }
 }

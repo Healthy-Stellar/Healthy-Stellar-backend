@@ -1,237 +1,169 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { InsuranceService } from './insurance.service';
-import { Insurance } from '../entities/insurance.entity';
-import { InsuranceVerification } from '../entities/insurance-verification.entity';
-import { InsuranceType, PayerType, VerificationStatus } from '../../common/enums';
 import { NotFoundException } from '@nestjs/common';
+
+import { InsuranceService } from './insurance.service';
+import { Insurance, InsuranceVerification } from '../entities';
 
 describe('InsuranceService', () => {
   let service: InsuranceService;
-  let insuranceRepository: Repository<Insurance>;
-  let verificationRepository: Repository<InsuranceVerification>;
+  let insuranceRepository: any;
+  let verificationRepository: any;
 
-  const mockInsuranceRepository = {
-    create: jest.fn(),
-    save: jest.fn(),
-    findOne: jest.fn(),
-    find: jest.fn(),
-    remove: jest.fn(),
-  };
-
-  const mockVerificationRepository = {
-    create: jest.fn(),
-    save: jest.fn(),
-    findOne: jest.fn(),
-    find: jest.fn(),
-  };
+  const tenantId = 'tenant-1';
 
   beforeEach(async () => {
+    insuranceRepository = {
+      create: jest.fn((data) => data),
+      save: jest.fn((entity) => Promise.resolve({ id: 'ins-1', ...entity })),
+      findOne: jest.fn(),
+      find: jest.fn(),
+      remove: jest.fn(),
+    };
+
+    verificationRepository = {
+      create: jest.fn((data) => data),
+      save: jest.fn((entity) => Promise.resolve({ id: 'ver-1', ...entity })),
+      find: jest.fn(),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         InsuranceService,
         {
           provide: getRepositoryToken(Insurance),
-          useValue: mockInsuranceRepository,
+          useValue: insuranceRepository,
         },
         {
           provide: getRepositoryToken(InsuranceVerification),
-          useValue: mockVerificationRepository,
+          useValue: verificationRepository,
         },
       ],
     }).compile();
 
     service = module.get<InsuranceService>(InsuranceService);
-    insuranceRepository = module.get<Repository<Insurance>>(getRepositoryToken(Insurance));
-    verificationRepository = module.get<Repository<InsuranceVerification>>(
-      getRepositoryToken(InsuranceVerification),
-    );
-    jest.clearAllMocks();
   });
 
-  describe('create', () => {
-    const createDto = {
-      patientId: 'patient-123',
-      payerName: 'Blue Cross Blue Shield',
-      payerId: 'BCBS001',
-      memberId: 'ABC123456789',
-      subscriberName: 'John Doe',
-      subscriberRelationship: 'self',
-      effectiveDate: '2024-01-01',
-    };
+  it('should be defined', () => {
+    expect(service).toBeDefined();
+  });
 
-    it('should create a new insurance record', async () => {
-      const mockInsurance = { id: '1', ...createDto };
-      mockInsuranceRepository.create.mockReturnValue(mockInsurance);
-      mockInsuranceRepository.save.mockResolvedValue(mockInsurance);
+  describe('createInsurance', () => {
+    it('creates and saves insurance scoped to tenant', async () => {
+      const dto = {
+        tenantId,
+        patientId: 'patient-1',
+        providerName: 'Acme Health',
+        policyNumber: 'POL-123',
+      };
 
-      const result = await service.create(createDto);
+      const result = await service.createInsurance(dto);
 
-      expect(result).toEqual(mockInsurance);
-      expect(mockInsuranceRepository.create).toHaveBeenCalled();
+      expect(insuranceRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId, patientId: 'patient-1' }),
+      );
+      expect(insuranceRepository.save).toHaveBeenCalled();
+      expect(result).toEqual(expect.objectContaining({ tenantId }));
     });
   });
 
-  describe('findById', () => {
-    it('should return an insurance by ID', async () => {
-      const mockInsurance = {
-        id: '1',
-        patientId: 'patient-123',
-        payerName: 'BCBS',
-      };
-      mockInsuranceRepository.findOne.mockResolvedValue(mockInsurance);
+  describe('getInsuranceById', () => {
+    it('returns insurance scoped by tenantId', async () => {
+      const insurance = { id: 'ins-1', tenantId };
+      insuranceRepository.findOne.mockResolvedValue(insurance);
 
-      const result = await service.findById('1');
+      const result = await service.getInsuranceById(tenantId, 'ins-1');
 
-      expect(result).toEqual(mockInsurance);
+      expect(insuranceRepository.findOne).toHaveBeenCalledWith({
+        where: { id: 'ins-1', tenantId },
+      });
+      expect(result).toEqual(insurance);
     });
 
-    it('should throw NotFoundException if insurance not found', async () => {
-      mockInsuranceRepository.findOne.mockResolvedValue(null);
+    it('throws NotFoundException when not found', async () => {
+      insuranceRepository.findOne.mockResolvedValue(null);
 
-      await expect(service.findById('1')).rejects.toThrow(NotFoundException);
-    });
-  });
-
-  describe('findByPatientId', () => {
-    it('should return all active insurance for a patient', async () => {
-      const mockInsurances = [
-        { id: '1', patientId: 'patient-123', insuranceType: InsuranceType.PRIMARY },
-        { id: '2', patientId: 'patient-123', insuranceType: InsuranceType.SECONDARY },
-      ];
-      mockInsuranceRepository.find.mockResolvedValue(mockInsurances);
-
-      const result = await service.findByPatientId('patient-123');
-
-      expect(result).toEqual(mockInsurances);
-      expect(result).toHaveLength(2);
+      await expect(
+        service.getInsuranceById(tenantId, 'missing'),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 
-  describe('update', () => {
-    it('should update an insurance record', async () => {
-      const existingInsurance = {
-        id: '1',
-        patientId: 'patient-123',
-        payerName: 'Old Payer',
-        effectiveDate: new Date('2024-01-01'),
-      };
-      const updatedInsurance = { ...existingInsurance, payerName: 'New Payer' };
+  describe('getInsuranceByPatient', () => {
+    it('finds insurance by tenantId and patientId', async () => {
+      const list = [{ id: 'ins-1', tenantId, patientId: 'patient-1' }];
+      insuranceRepository.find.mockResolvedValue(list);
 
-      mockInsuranceRepository.findOne.mockResolvedValue(existingInsurance);
-      mockInsuranceRepository.save.mockResolvedValue(updatedInsurance);
+      const result = await service.getInsuranceByPatient(tenantId, 'patient-1');
 
-      const result = await service.update('1', { payerName: 'New Payer' });
-
-      expect(result.payerName).toBe('New Payer');
+      expect(insuranceRepository.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { tenantId, patientId: 'patient-1' },
+        }),
+      );
+      expect(result).toEqual(list);
     });
   });
 
-  describe('verifyEligibility', () => {
-    it('should verify insurance eligibility', async () => {
-      const mockInsurance = {
-        id: '1',
-        patientId: 'patient-123',
-        effectiveDate: new Date('2024-01-01'),
-        terminationDate: null,
-        deductible: 1500,
-        deductibleMet: 500,
-        copay: 25,
-        coinsurancePercentage: 20,
-        outOfPocketMax: 6000,
-        outOfPocketMet: 1000,
-      };
-      const mockVerification = {
-        id: 'ver-1',
-        insuranceId: '1',
-        status: VerificationStatus.VERIFIED,
-        isEligible: true,
-      };
+  describe('updateInsurance', () => {
+    it('updates insurance scoped by tenantId', async () => {
+      const insurance = { id: 'ins-1', tenantId, providerName: 'Old' };
+      insuranceRepository.findOne.mockResolvedValue(insurance);
 
-      mockInsuranceRepository.findOne.mockResolvedValue(mockInsurance);
-      mockVerificationRepository.create.mockReturnValue(mockVerification);
-      mockVerificationRepository.save.mockResolvedValue(mockVerification);
-      mockInsuranceRepository.save.mockResolvedValue(mockInsurance);
-
-      const result = await service.verifyEligibility({ insuranceId: '1' });
-
-      expect(result.isEligible).toBe(true);
-      expect(result.status).toBe(VerificationStatus.VERIFIED);
-    });
-
-    it('should return not eligible for terminated coverage', async () => {
-      const mockInsurance = {
-        id: '1',
-        patientId: 'patient-123',
-        effectiveDate: new Date('2023-01-01'),
-        terminationDate: new Date('2023-12-31'),
-      };
-      const mockVerification = {
-        id: 'ver-1',
-        insuranceId: '1',
-        status: VerificationStatus.FAILED,
-        isEligible: false,
-      };
-
-      mockInsuranceRepository.findOne.mockResolvedValue(mockInsurance);
-      mockVerificationRepository.create.mockReturnValue(mockVerification);
-      mockVerificationRepository.save.mockResolvedValue(mockVerification);
-      mockInsuranceRepository.save.mockResolvedValue(mockInsurance);
-
-      const result = await service.verifyEligibility({ insuranceId: '1' });
-
-      expect(result.isEligible).toBe(false);
-    });
-  });
-
-  describe('requestAuthorization', () => {
-    it('should request prior authorization', async () => {
-      const mockInsurance = { id: '1', patientId: 'patient-123' };
-      const mockVerification = {
-        id: 'ver-1',
-        insuranceId: '1',
-        authorizationNumber: 'AUTH-12345678',
-      };
-
-      mockInsuranceRepository.findOne.mockResolvedValue(mockInsurance);
-      mockVerificationRepository.create.mockReturnValue(mockVerification);
-      mockVerificationRepository.save.mockResolvedValue(mockVerification);
-
-      const result = await service.requestAuthorization({
-        insuranceId: '1',
-        procedureCodes: ['27447'],
-        diagnosisCodes: ['M17.11'],
-        serviceStartDate: '2024-03-01',
+      const result = await service.updateInsurance(tenantId, 'ins-1', {
+        providerName: 'New',
       });
 
-      expect(result.authorizationNumber).toBeDefined();
+      expect(insuranceRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ providerName: 'New', tenantId }),
+      );
+      expect(result.providerName).toBe('New');
     });
   });
 
-  describe('getVerificationHistory', () => {
-    it('should return verification history', async () => {
-      const mockVerifications = [
-        { id: 'ver-1', insuranceId: '1', status: VerificationStatus.VERIFIED },
-        { id: 'ver-2', insuranceId: '1', status: VerificationStatus.VERIFIED },
-      ];
-      mockVerificationRepository.find.mockResolvedValue(mockVerifications);
+  describe('deleteInsurance', () => {
+    it('removes insurance scoped by tenantId', async () => {
+      const insurance = { id: 'ins-1', tenantId };
+      insuranceRepository.findOne.mockResolvedValue(insurance);
 
-      const result = await service.getVerificationHistory('1');
+      await service.deleteInsurance(tenantId, 'ins-1');
 
-      expect(result).toHaveLength(2);
+      expect(insuranceRepository.remove).toHaveBeenCalledWith(insurance);
     });
   });
 
-  describe('deactivate', () => {
-    it('should deactivate an insurance record', async () => {
-      const mockInsurance = { id: '1', isActive: true };
-      mockInsuranceRepository.findOne.mockResolvedValue(mockInsurance);
-      mockInsuranceRepository.save.mockResolvedValue({ ...mockInsurance, isActive: false });
+  describe('verifyInsurance', () => {
+    it('creates a verification scoped by tenantId', async () => {
+      insuranceRepository.findOne.mockResolvedValue({ id: 'ins-1', tenantId });
 
-      const result = await service.deactivate('1');
+      const result = await service.verifyInsurance({
+        tenantId,
+        insuranceId: 'ins-1',
+        verifiedBy: 'user-1',
+        status: 'verified',
+      });
 
-      expect(result.isActive).toBe(false);
+      expect(verificationRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId, insuranceId: 'ins-1' }),
+      );
+      expect(verificationRepository.save).toHaveBeenCalled();
+      expect(result).toEqual(expect.objectContaining({ tenantId }));
+    });
+  });
+
+  describe('getVerifications', () => {
+    it('finds verifications scoped by tenantId', async () => {
+      const list = [{ id: 'ver-1', tenantId, insuranceId: 'ins-1' }];
+      verificationRepository.find.mockResolvedValue(list);
+
+      const result = await service.getVerifications(tenantId, 'ins-1');
+
+      expect(verificationRepository.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { tenantId, insuranceId: 'ins-1' },
+        }),
+      );
+      expect(result).toEqual(list);
     });
   });
 });
