@@ -1,3 +1,13 @@
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToMany,
+  CreateDateColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import { Doctor } from './doctor.entity';
+
 @Entity('departments')
 export class Department {
   @PrimaryGeneratedColumn('uuid')
