@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
 import { TenantContext } from '../context/tenant.context';
 import { TenantService } from '../services/tenant.service';
 import { TenantDatabaseRoutingService } from '../../database/tenant-database-routing.service';
@@ -100,13 +100,43 @@ export class TenantInterceptor implements NestInterceptor {
       tenant.region as DataResidencyRegion,
     );
 
-    if (routingDataSource.options.type !== 'sqlite') {
-      await routingDataSource.query(`SET search_path TO "${schemaName}", public`);
-      await routingDataSource.query(`SELECT set_config('app.current_tenant_id', $1, false)`, [tenant.id]);
+    // Acquire a dedicated QueryRunner for this request so the tenant session
+    // settings (search_path / app.current_tenant_id) are applied to the exact
+    // connection the request's repositories will use, and are reset before the
+    // connection is returned to the pool. Using DataSource.query() would borrow
+    // an arbitrary pooled connection and leak the settings across tenants.
+    const isSqlite = routingDataSource.options.type === 'sqlite';
+    let queryRunner: QueryRunner | undefined;
+
+    if (!isSqlite) {
+      queryRunner = routingDataSource.createQueryRunner();
+      await queryRunner.connect();
+      try {
+        await queryRunner.query(`SET search_path TO "${schemaName}", public`);
+        await queryRunner.query(`SELECT set_config('app.current_tenant_id', $1, false)`, [tenant.id]);
+      } catch (err) {
+        await this.resetAndReleaseRunner(queryRunner);
+        throw err;
+      }
     }
+
+    // Expose the dedicated runner to the request so repositories can be routed
+    // through it (e.g. via request.queryRunner / TenantContext).
+    request.queryRunner = queryRunner;
 
     // Store tenant context using AsyncLocalStorage
     return new Observable((observer) => {
+      let finalized = false;
+      const finalize = async () => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        if (queryRunner) {
+          await this.resetAndReleaseRunner(queryRunner);
+        }
+      };
+
       TenantContext.run(
         {
           tenantId: tenant.id,
@@ -118,11 +148,30 @@ export class TenantInterceptor implements NestInterceptor {
         () => {
           next.handle().subscribe({
             next: (value) => observer.next(value),
-            error: (err) => observer.error(err),
-            complete: () => observer.complete(),
+            error: (err) => {
+              finalize()
+                .catch(() => undefined)
+                .finally(() => observer.error(err));
+            },
+            complete: () => {
+              finalize()
+                .catch(() => undefined)
+                .finally(() => observer.complete());
+            },
           });
         },
       );
     });
+  }
+
+  private async resetAndReleaseRunner(queryRunner: QueryRunner): Promise<void> {
+    try {
+      await queryRunner.query(`RESET search_path`);
+      await queryRunner.query(`SELECT set_config('app.current_tenant_id', '', false)`);
+    } catch {
+      // Best-effort reset; the connection is still released below.
+    } finally {
+      await queryRunner.release();
+    }
   }
 }
