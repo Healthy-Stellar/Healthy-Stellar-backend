@@ -136,6 +136,8 @@ module.exports = {
       moduleNameMapper: {
         '^@/(.*)$': '<rootDir>/src/$1',
         '^@test/(.*)$': '<rootDir>/test/$1',
+        // @nestjs/bullmq is not a declared dependency; use the same mock as the unit project.
+        '^@nestjs/bullmq$': '<rootDir>/test/__mocks__/@nestjs/bullmq.js',
       },
       setupFilesAfterEnv: ['<rootDir>/test/setup-e2e.ts'],
       globalSetup: '<rootDir>/test/global-setup.ts',
