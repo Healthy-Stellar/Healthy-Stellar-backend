@@ -270,4 +270,136 @@ describe('RedisLockService', () => {
       expect(tokens.size).toBe(3);
     });
   });
+
+  // -------------------------------------------------------------------------
+  // 11. Acquire — zero TTL edge case
+  // -------------------------------------------------------------------------
+  describe('acquire — zero TTL', () => {
+    beforeEach(() => redisMock.set.mockResolvedValue('OK'));
+
+    it('handles zero TTL by passing it to Redis', async () => {
+      const zeroTTL = 0;
+      await service.acquire(LOCK_KEY, zeroTTL);
+
+      expect(redisMock.set).toHaveBeenCalledWith(LOCK_KEY, expect.any(String), 'NX', 'PX', zeroTTL);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 12. Acquire — negative TTL edge case
+  // -------------------------------------------------------------------------
+  describe('acquire — negative TTL', () => {
+    beforeEach(() => redisMock.set.mockResolvedValue('OK'));
+
+    it('passes negative TTL to Redis without validation', async () => {
+      const negativeTTL = -1000;
+      await service.acquire(LOCK_KEY, negativeTTL);
+
+      expect(redisMock.set).toHaveBeenCalledWith(
+        LOCK_KEY,
+        expect.any(String),
+        'NX',
+        'PX',
+        negativeTTL,
+      );
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 13. Release — Lua script syntax validation
+  // -------------------------------------------------------------------------
+  describe('release — Lua script structure', () => {
+    beforeEach(() => {
+      redisMock.set.mockResolvedValue('OK');
+      redisMock.eval.mockResolvedValue(1);
+    });
+
+    it('passes a valid Lua script string to eval', async () => {
+      const handle = await service.acquire(LOCK_KEY, LOCK_TTL);
+      await handle!.release();
+
+      const evalArgs = redisMock.eval.mock.calls[0];
+      const luaScript = evalArgs[0] as string;
+
+      // Verify it's a string and contains expected Lua keywords
+      expect(typeof luaScript).toBe('string');
+      expect(luaScript).toContain('redis.call');
+      expect(luaScript).toContain('KEYS[1]');
+      expect(luaScript).toContain('ARGV[1]');
+    });
+
+    it('passes exactly 1 as the number of keys argument', async () => {
+      const handle = await service.acquire(LOCK_KEY, LOCK_TTL);
+      await handle!.release();
+
+      const evalArgs = redisMock.eval.mock.calls[0];
+      const numKeys = evalArgs[1];
+
+      expect(numKeys).toBe(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 14. Acquire — empty string key
+  // -------------------------------------------------------------------------
+  describe('acquire — empty string key', () => {
+    beforeEach(() => redisMock.set.mockResolvedValue('OK'));
+
+    it('allows empty string as lock key', async () => {
+      const emptyKey = '';
+      const handle = await service.acquire(emptyKey, LOCK_TTL);
+
+      expect(handle).not.toBeNull();
+      expect(redisMock.set).toHaveBeenCalledWith(
+        emptyKey,
+        expect.any(String),
+        'NX',
+        'PX',
+        LOCK_TTL,
+      );
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 15. Acquire — special characters in key
+  // -------------------------------------------------------------------------
+  describe('acquire — special characters in key', () => {
+    beforeEach(() => redisMock.set.mockResolvedValue('OK'));
+
+    it('handles keys with colons, slashes, and special characters', async () => {
+      const specialKey = 'lock:user/123:session@abc:resource#xyz';
+      const handle = await service.acquire(specialKey, LOCK_TTL);
+
+      expect(handle).not.toBeNull();
+      expect(redisMock.set).toHaveBeenCalledWith(
+        specialKey,
+        expect.any(String),
+        'NX',
+        'PX',
+        LOCK_TTL,
+      );
+    });
+
+    it('handles keys with unicode characters', async () => {
+      const unicodeKey = 'lock:用户:資源:🔒';
+      const handle = await service.acquire(unicodeKey, LOCK_TTL);
+
+      expect(handle).not.toBeNull();
+      expect(redisMock.set).toHaveBeenCalledWith(
+        unicodeKey,
+        expect.any(String),
+        'NX',
+        'PX',
+        LOCK_TTL,
+      );
+    });
+
+    it('handles extremely long key names', async () => {
+      const longKey = 'lock:' + 'a'.repeat(1000);
+      const handle = await service.acquire(longKey, LOCK_TTL);
+
+      expect(handle).not.toBeNull();
+      expect(redisMock.set).toHaveBeenCalledWith(longKey, expect.any(String), 'NX', 'PX', LOCK_TTL);
+    });
+  });
 });
