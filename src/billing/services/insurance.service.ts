@@ -1,23 +1,32 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { PrismaService } from '../../database/prisma.service';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Insurance } from '../entities/insurance.entity';
+import { InsuranceVerification } from '../entities/insurance-verification.entity';
 import { CreateInsuranceDto, VerifyEligibilityDto } from '../dto/insurance.dto';
 
 @Injectable()
 export class InsuranceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    @InjectRepository(Insurance)
+    private readonly insuranceRepository: Repository<Insurance>,
+    @InjectRepository(InsuranceVerification)
+    private readonly verificationRepository: Repository<InsuranceVerification>,
+  ) {}
 
-  async create(createDto: CreateInsuranceDto) {
-    return this.prisma.insurance.create({
-      data: {
-        ...createDto,
-        status: 'active',
-      },
+  async create(createDto: CreateInsuranceDto, tenantId: string) {
+    const insurance = this.insuranceRepository.create({
+      ...createDto,
+      tenantId,
+      status: 'active',
     });
+
+    return this.insuranceRepository.save(insurance);
   }
 
-  async findById(id: string) {
-    const insurance = await this.prisma.insurance.findUnique({
-      where: { id },
+  async findById(id: string, tenantId: string) {
+    const insurance = await this.insuranceRepository.findOne({
+      where: { id, tenantId },
     });
 
     if (!insurance) {
@@ -27,51 +36,48 @@ export class InsuranceService {
     return insurance;
   }
 
-  async findByPatientId(patientId: string) {
-    return this.prisma.insurance.findMany({
-      where: { patientId },
-      orderBy: { priority: 'asc' },
+  async findByPatientId(patientId: string, tenantId: string) {
+    return this.insuranceRepository.find({
+      where: { patientId, tenantId },
+      order: { priority: 'ASC' },
     });
   }
 
-  async findActiveByPatientId(patientId: string) {
-    return this.prisma.insurance.findMany({
+  async findActiveByPatientId(patientId: string, tenantId: string) {
+    return this.insuranceRepository.find({
       where: {
         patientId,
+        tenantId,
         status: 'active',
       },
-      orderBy: { priority: 'asc' },
+      order: { priority: 'ASC' },
     });
   }
 
-  async update(id: string, updateDto: Partial<CreateInsuranceDto>) {
-    await this.findById(id);
+  async update(id: string, updateDto: Partial<CreateInsuranceDto>, tenantId: string) {
+    const insurance = await this.findById(id, tenantId);
 
-    return this.prisma.insurance.update({
-      where: { id },
-      data: updateDto,
-    });
+    Object.assign(insurance, updateDto);
+
+    return this.insuranceRepository.save(insurance);
   }
 
-  async delete(id: string) {
-    await this.findById(id);
+  async delete(id: string, tenantId: string) {
+    const insurance = await this.findById(id, tenantId);
 
-    return this.prisma.insurance.delete({
-      where: { id },
-    });
+    return this.insuranceRepository.remove(insurance);
   }
 
-  async deactivate(id: string) {
-    await this.findById(id);
+  async deactivate(id: string, tenantId: string) {
+    const insurance = await this.findById(id, tenantId);
 
-    return this.prisma.insurance.update({
-      where: { id },
-      data: { status: 'inactive' },
-    });
+    insurance.status = 'inactive';
+
+    return this.insuranceRepository.save(insurance);
   }
 
-  async verifyEligibility(verifyDto: VerifyEligibilityDto) {
-    const insurance = await this.findById(verifyDto.insuranceId);
+  async verifyEligibility(verifyDto: VerifyEligibilityDto, tenantId: string) {
+    const insurance = await this.findById(verifyDto.insuranceId, tenantId);
 
     if (insurance.status !== 'active') {
       throw new BadRequestException('Insurance is not active');
@@ -92,57 +98,58 @@ export class InsuranceService {
       verifiedAt: new Date(),
     };
 
-    await this.prisma.insuranceVerification.create({
-      data: {
-        insuranceId: insurance.id,
-        patientId: insurance.patientId,
-        verificationType: 'eligibility',
-        result: verificationResult,
-        status: 'verified',
-      },
+    const verification = this.verificationRepository.create({
+      insuranceId: insurance.id,
+      patientId: insurance.patientId,
+      tenantId,
+      verificationType: 'eligibility',
+      result: verificationResult,
+      status: 'verified',
     });
+
+    await this.verificationRepository.save(verification);
 
     return verificationResult;
   }
 
-  async requestAuthorization(insuranceId: string, authRequest: any) {
-    const insurance = await this.findById(insuranceId);
+  async requestAuthorization(insuranceId: string, authRequest: any, tenantId: string) {
+    const insurance = await this.findById(insuranceId, tenantId);
 
-    const authorization = await this.prisma.priorAuthorization.create({
-      data: {
-        insuranceId: insurance.id,
-        patientId: insurance.patientId,
-        authNumber: authRequest.authNumber,
-        serviceType: authRequest.serviceType,
-        cptCode: authRequest.cptCode,
-        status: 'pending',
-        requestedAt: new Date(),
-      },
+    const authorization = this.verificationRepository.create({
+      insuranceId: insurance.id,
+      patientId: insurance.patientId,
+      tenantId,
+      verificationType: 'prior_authorization',
+      authNumber: authRequest.authNumber,
+      serviceType: authRequest.serviceType,
+      cptCode: authRequest.cptCode,
+      status: 'pending',
+      requestedAt: new Date(),
     });
 
-    return authorization;
+    return this.verificationRepository.save(authorization);
   }
 
-  async getVerificationHistory(insuranceId: string) {
-    await this.findById(insuranceId);
+  async getVerificationHistory(insuranceId: string, tenantId: string) {
+    await this.findById(insuranceId, tenantId);
 
-    return this.prisma.insuranceVerification.findMany({
-      where: { insuranceId },
-      orderBy: { createdAt: 'desc' },
-    });
-  }
-
-  async getLatestVerification(insuranceId: string) {
-    await this.findById(insuranceId);
-
-    return this.prisma.insuranceVerification.findFirst({
-      where: { insuranceId },
-      orderBy: { createdAt: 'desc' },
+    return this.verificationRepository.find({
+      where: { insuranceId, tenantId },
+      order: { createdAt: 'DESC' },
     });
   }
 
-  async verifyBenefits(id: string, benefitsQuery: any) {
-    const insurance = await this.findById(id);
+  async getLatestVerification(insuranceId: string, tenantId: string) {
+    await this.findById(insuranceId, tenantId);
+
+    return this.verificationRepository.findOne({
+      where: { insuranceId, tenantId },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async verifyBenefits(id: string, benefitsQuery: any, tenantId: string) {
+    const insurance = await this.findById(id, tenantId);
 
     if (insurance.status !== 'active') {
       throw new BadRequestException('Insurance is not active');
@@ -162,28 +169,35 @@ export class InsuranceService {
       verifiedAt: new Date(),
     };
 
-    await this.prisma.insuranceVerification.create({
-      data: {
-        insuranceId: insurance.id,
-        patientId: insurance.patientId,
-        verificationType: 'benefits',
-        result,
-        status: 'verified',
-      },
+    const verification = this.verificationRepository.create({
+      insuranceId: insurance.id,
+      patientId: insurance.patientId,
+      tenantId,
+      verificationType: 'benefits',
+      result,
+      status: 'verified',
     });
+
+    await this.verificationRepository.save(verification);
 
     return result;
   }
 
-  async getAuthorizationStatus(id: string, authNumber?: string) {
-    await this.findById(id);
+  async getAuthorizationStatus(id: string, authNumber: string | undefined, tenantId: string) {
+    await this.findById(id, tenantId);
 
-    const authorization = await this.prisma.priorAuthorization.findFirst({
-      where: {
-        insuranceId: id,
-        ...(authNumber ? { authNumber } : {}),
-      },
-      orderBy: { requestedAt: 'desc' },
+    const where: any = {
+      insuranceId: id,
+      tenantId,
+      verificationType: 'prior_authorization',
+    };
+    if (authNumber) {
+      where.authNumber = authNumber;
+    }
+
+    const authorization = await this.verificationRepository.findOne({
+      where,
+      order: { requestedAt: 'DESC' },
     });
 
     if (!authorization) {
@@ -200,7 +214,7 @@ export class InsuranceService {
     };
   }
 
-  async batchVerify(batchData: any) {
+  async batchVerify(batchData: any, tenantId: string) {
     const items: any[] = Array.isArray(batchData)
       ? batchData
       : batchData?.verifications ?? [];
@@ -208,7 +222,7 @@ export class InsuranceService {
     const results = await Promise.all(
       items.map(async (item) => {
         try {
-          const result = await this.verifyEligibility(item);
+          const result = await this.verifyEligibility(item, tenantId);
           return { insuranceId: item.insuranceId, success: true, result };
         } catch (error) {
           return {
@@ -228,7 +242,7 @@ export class InsuranceService {
     };
   }
 
-  async getVerificationSummary(startDate: string, endDate: string) {
+  async getVerificationSummary(startDate: string, endDate: string, tenantId: string) {
     const start = new Date(startDate);
     const end = new Date(endDate);
 
@@ -236,16 +250,15 @@ export class InsuranceService {
       throw new BadRequestException('Invalid startDate or endDate');
     }
 
-    const verifications = await this.prisma.insuranceVerification.findMany({
+    const verifications = await this.verificationRepository.find({
       where: {
+        tenantId,
         createdAt: {
           gte: start,
           lte: end,
         },
       },
-      include: {
-        insurance: true,
-      },
+      relations: ['insurance'],
     });
 
     const totalVerifications = verifications.length;
