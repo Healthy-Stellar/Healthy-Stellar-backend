@@ -1,5 +1,5 @@
 import { Injectable, BadRequestException, ValidationPipe as NestValidationPipe } from '@nestjs/common';
-import { I18nService } from './i18n.service';
+import { I18nService } from '../i18n.service';
 import { ValidationError } from 'class-validator';
 
 @Injectable()
