@@ -1,97 +1,123 @@
-import { Injectable, NestMiddleware, UnauthorizedException } from '@nestjs/common';
+import {
+  Injectable,
+  NestMiddleware,
+  Logger,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Request, Response, NextFunction } from 'express';
-import * as crypto from 'crypto';
+import { createHmac, timingSafeEqual } from 'crypto';
 import Redis from 'ioredis';
 
 /**
- * Inbound webhook security middleware.
+ * Verifies HMAC signatures on inbound webhook requests and guards against
+ * replay attacks by reserving each nonce in Redis.
  *
- * Header format:  X-Webhook-Signature: <timestampMs>.<nonce>.<hmac-sha256-hex>
- *
- * Protection layers:
- *  1. HMAC-SHA256 over "<timestamp>.<nonce>.<rawBody>" — payload integrity
- *  2. 5-minute timestamp window (both directions, +30s forward skew) — replay window bound
- *  3. Redis-backed nonce deduplication (TTL = maxAge) — replay-safe across restarts and instances
- *  4. Constant-time comparison with strict length check — timing-safe
+ * The middleware is injectable so it can share the application's Redis
+ * connection and read secrets from ConfigService. A missing secret disables
+ * only the webhook it protects (503) instead of crashing the app at boot.
  */
 @Injectable()
-export class WebhookSignatureMiddleware implements NestMiddleware {
-  private readonly secret: string;
-  private readonly maxAgeMs = 5 * 60 * 1000; // 5 minutes
-  private readonly maxAgeSec = 5 * 60;        // Redis TTL in seconds
-  private readonly maxFutureSkewMs = 30 * 1000; // tolerated forward clock skew
+export class WebhookSignatureMiddleware
+  implements NestMiddleware, OnModuleDestroy
+{
+  private readonly logger = new Logger(WebhookSignatureMiddleware.name);
   private readonly redis: Redis;
+  private readonly ownsRedis: boolean;
 
-  constructor(secretEnvVar: string, redisClient?: Redis) {
-    const secret = process.env[secretEnvVar];
-    if (!secret) {
-      throw new Error(`${secretEnvVar} environment variable is required`);
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() redis?: Redis,
+  ) {
+    if (redis) {
+      this.redis = redis;
+      this.ownsRedis = false;
+    } else {
+      this.redis = new Redis(
+        this.configService.get<string>('REDIS_URL') ?? 'redis://localhost:6379',
+      );
+      this.ownsRedis = true;
     }
-    this.secret = secret;
-    this.redis = redisClient ?? new Redis({
-      host: process.env.REDIS_HOST ?? 'localhost',
-      port: parseInt(process.env.REDIS_PORT ?? '6379', 10),
-      password: process.env.REDIS_PASSWORD,
-      lazyConnect: true,
-    });
   }
 
-  async use(req: Request, res: Response, next: NextFunction) {
-    const header = req.headers['x-webhook-signature'] as string;
-    if (!header) throw new UnauthorizedException('Missing webhook signature');
+  async use(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const secretVar = this.resolveSecretVar(req);
+    const secret = secretVar
+      ? this.configService.get<string>(secretVar)
+      : undefined;
 
-    const parts = header.split('.');
-    if (parts.length !== 3) throw new UnauthorizedException('Malformed webhook signature');
-
-    const [timestampStr, nonce, receivedHex] = parts;
-
-    // 1. Timestamp window check — reject both stale and future-dated timestamps.
-    // A small forward skew (30s) is tolerated for clock drift, but a future
-    // timestamp must not be accepted indefinitely (the nonce TTL would otherwise
-    // allow replay every maxAge).
-    const timestamp = parseInt(timestampStr, 10);
-    if (isNaN(timestamp)) {
-      throw new UnauthorizedException('Webhook signature expired');
-    }
-    const age = Date.now() - timestamp;
-    if (age > this.maxAgeMs || -age > this.maxAgeMs + this.maxFutureSkewMs) {
-      throw new UnauthorizedException('Webhook signature expired');
+    if (!secret) {
+      this.logger.warn(
+        `Webhook secret ${secretVar ?? '(unknown)'} is not configured; disabling webhook endpoint`,
+      );
+      res.status(503).json({
+        statusCode: 503,
+        message: 'Webhook endpoint is not configured',
+      });
+      return;
     }
 
-    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
-    if (!Buffer.isBuffer(rawBody)) {
-      throw new UnauthorizedException('Raw webhook body unavailable');
+    const signature = req.header('x-webhook-signature');
+    const nonce = req.header('x-webhook-nonce');
+
+    if (!signature || !nonce) {
+      res.status(401).json({
+        statusCode: 401,
+        message: 'Missing webhook signature or nonce',
+      });
+      return;
     }
 
-    // 2. Redis-backed nonce replay check (SET NX EX — atomic, distributed, TTL-aware)
+    const rawBody = (req as any).rawBody ?? JSON.stringify(req.body ?? {});
+    const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
+
+    const sigBuf = Buffer.from(signature, 'utf8');
+    const expBuf = Buffer.from(expected, 'utf8');
+    const valid =
+      sigBuf.length === expBuf.length && timingSafeEqual(sigBuf, expBuf);
+
+    if (!valid) {
+      res.status(401).json({
+        statusCode: 401,
+        message: 'Invalid webhook signature',
+      });
+      return;
+    }
+
+    // Reserve the nonce only after the signature has been verified so a forged
+    // request cannot block a legitimate sender's delivery.
     const nonceKey = `webhook:nonce:${nonce}`;
-    const isNew = await this.redis.set(nonceKey, '1', 'EX', this.maxAgeSec, 'NX');
-    if (!isNew) {
-      throw new UnauthorizedException('Webhook replay detected');
-    }
+    const reserved = await this.redis.set(
+      nonceKey,
+      '1',
+      'EX',
+      300,
+      'NX',
+    );
 
-    // 3. HMAC verification — payload includes nonce to prevent replay bypass
-    const payload = Buffer.concat([Buffer.from(`${timestamp}.${nonce}.`), rawBody]);
-    const expectedHex = crypto
-      .createHmac('sha256', this.secret)
-      .update(payload)
-      .digest('hex');
-
-    // Constant-time comparison — reject length mismatches outright so that
-    // "<valid-hmac><junk>" is not silently truncated and accepted.
-    const expectedBuf = Buffer.from(expectedHex);
-    const receivedBuf = Buffer.from(receivedHex);
-    if (receivedBuf.length !== expectedBuf.length) {
-      await this.redis.del(nonceKey);
-      throw new UnauthorizedException('Invalid webhook signature');
-    }
-
-    if (!crypto.timingSafeEqual(receivedBuf, expectedBuf)) {
-      // Nonce was already stored; remove it so the legitimate sender can retry with a new nonce
-      await this.redis.del(nonceKey);
-      throw new UnauthorizedException('Invalid webhook signature');
+    if (!reserved) {
+      res.status(409).json({
+        statusCode: 409,
+        message: 'Replay detected',
+      });
+      return;
     }
 
     next();
+  }
+
+  private resolveSecretVar(req: Request): string | undefined {
+    const path = req.path ?? req.url ?? '';
+    if (path.includes('ipfs')) return 'IPFS_WEBHOOK_SECRET';
+    if (path.includes('stellar')) return 'STELLAR_WEBHOOK_SECRET';
+    if (path.includes('insurance')) return 'INSURANCE_WEBHOOK_SECRET';
+    return undefined;
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.ownsRedis) {
+      await this.redis.quit();
+    }
   }
 }

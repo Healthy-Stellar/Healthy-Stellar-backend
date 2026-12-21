@@ -84,6 +84,13 @@ describe('MedicalCodeController E2E', () => {
             medicalCode,
             { ...medicalCode, id: SECOND_CODE_ID, code: '99214' },
         ]);
+        medicalCodeService.findById.mockResolvedValue(medicalCode);
+        medicalCodeService.findByCode.mockResolvedValue(medicalCode);
+        medicalCodeService.getCPTCodesByCategory.mockResolvedValue([medicalCode]);
+        medicalCodeService.getICD10CodesByCategory.mockResolvedValue([
+            { ...medicalCode, codeType: CodeType.ICD10_CM, code: 'J45.909' },
+        ]);
+        medicalCodeService.validateCodes.mockResolvedValue([{ code: '99213', valid: true }]);
         medicalCodeService.update.mockResolvedValue(medicalCode);
         medicalCodeService.delete.mockResolvedValue(undefined);
         medicalCodeService.deactivate.mockResolvedValue({ ...medicalCode, isActive: false });
@@ -175,5 +182,62 @@ describe('MedicalCodeController E2E', () => {
             6,
             expect.objectContaining({ action: 'MEDICAL_CODE_DELETED', resourceId: MEDICAL_CODE_ID }),
         );
+    });
+
+    it('returns a medical code by id', async () => {
+        const response = await request(app.getHttpServer())
+            .get(`/medical-codes/${MEDICAL_CODE_ID}`)
+            .set('Authorization', 'Bearer nurse')
+            .expect(200);
+
+        expect(medicalCodeService.findById).toHaveBeenCalledWith(MEDICAL_CODE_ID);
+        expect(response.body).toEqual(medicalCode);
+    });
+
+    it('looks up a medical code by code type and code', async () => {
+        const response = await request(app.getHttpServer())
+            .get(`/medical-codes/lookup/${CodeType.CPT}/99213`)
+            .set('Authorization', 'Bearer billing')
+            .expect(200);
+
+        expect(medicalCodeService.findByCode).toHaveBeenCalledWith('99213', CodeType.CPT);
+        expect(response.body).toEqual(medicalCode);
+    });
+
+    it('returns CPT codes by category', async () => {
+        const response = await request(app.getHttpServer())
+            .get(`/medical-codes/category/${CodeType.CPT}/office-visits`)
+            .set('Authorization', 'Bearer nurse')
+            .expect(200);
+
+        expect(medicalCodeService.getCPTCodesByCategory).toHaveBeenCalledWith('office-visits');
+        expect(medicalCodeService.getICD10CodesByCategory).not.toHaveBeenCalled();
+        expect(response.body).toEqual([medicalCode]);
+    });
+
+    it('returns ICD10 codes by category for any non-CPT code type', async () => {
+        const response = await request(app.getHttpServer())
+            .get(`/medical-codes/category/${CodeType.ICD10_CM}/respiratory`)
+            .set('Authorization', 'Bearer nurse')
+            .expect(200);
+
+        expect(medicalCodeService.getICD10CodesByCategory).toHaveBeenCalledWith('respiratory');
+        expect(medicalCodeService.getCPTCodesByCategory).not.toHaveBeenCalled();
+        expect(response.body).toEqual([
+            { ...medicalCode, codeType: CodeType.ICD10_CM, code: 'J45.909' },
+        ]);
+    });
+
+    it('validates a list of codes without requiring a billing role', async () => {
+        const codesToValidate = [{ code: '99213', codeType: CodeType.CPT }];
+
+        const response = await request(app.getHttpServer())
+            .post('/medical-codes/validate')
+            .set('Authorization', 'Bearer nurse')
+            .send(codesToValidate)
+            .expect(200);
+
+        expect(medicalCodeService.validateCodes).toHaveBeenCalledWith(codesToValidate);
+        expect(response.body).toEqual([{ code: '99213', valid: true }]);
     });
 });

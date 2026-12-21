@@ -1,11 +1,25 @@
 import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { IS_PUBLIC_KEY } from '../../auth/decorators/public.decorator';
+import { UserRole } from '../../auth/entities/user.entity';
 import { TenantService } from '../services/tenant.service';
 
 @Injectable()
 export class TenantGuard implements CanActivate {
-  constructor(private readonly tenantService: TenantService) {}
+  constructor(
+    private readonly tenantService: TenantService,
+    private readonly reflector: Reflector,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) {
+      return true;
+    }
+
     const request = context.switchToHttp().getRequest();
     const user = request.user;
 
@@ -28,7 +42,7 @@ export class TenantGuard implements CanActivate {
       }
     }
 
-    const isSuperAdmin = user.role === 'SUPER_ADMIN';
+    const isSuperAdmin = user.role === UserRole.SUPER_ADMIN;
 
     // Resolve the tenant from the principal's organization.
     if (!user.organizationId) {

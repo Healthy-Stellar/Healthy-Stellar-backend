@@ -16,14 +16,14 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { API_BEARER_AUTH_SCHEME } from '../common/constants/swagger.constants';
-import { Icd10ValidationService } from './services/icd10-validation.service';
-import { CptValidationService } from './services/cpt-validation.service';
-import { LoincValidationService } from './services/loinc-validation.service';
-import { ClinicalDataQualityService } from './services/clinical-data-quality.service';
-import { ClinicalDecisionSupportService } from './services/clinical-decision-support.service';
-import { ReferenceDataService } from './services/reference-data.service';
-import { DataGovernanceService } from './services/data-governance.service';
-import { MedicalMonitoringService } from '../medical-monitoring/medical-monitoring.service';
+import { Icd10ValidationService } from './icd10-validation.service';
+import { CptValidationService } from './cpt-validation.service';
+import { LoincValidationService } from './loinc-validation.service';
+import { ClinicalDataQualityService } from './clinical-data-quality.service';
+import { ClinicalDecisionSupportService } from './clinical-decision-support.service';
+import { ReferenceDataService } from './reference-data.service';
+import { DataGovernanceService } from './data-governance.service';
+import { MedicalMonitoringService } from './medical-monitoring.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -35,7 +35,7 @@ import {
   ClinicalDataQualityCheckDto,
   MedicalAlertDto,
   DataGovernancePolicyDto,
-} from './dto/medical-validation.dto';
+} from './medical-validation.dto';
 
 const CLINICAL_ROLES = ['admin', 'super_admin', 'physician', 'doctor', 'nurse', 'clinician'];
 const GOVERNANCE_ROLES = ['admin', 'super_admin', 'compliance_officer'];
@@ -204,28 +204,35 @@ export class MedicalValidationController {
   ) {
     const resolvedBy = req?.user?.id ?? req?.user?.userId ?? req?.user?.sub;
     if (!resolvedBy) {
-      throw new ForbiddenException('Authenticated user required to acknowledge alerts');
+      throw new ForbiddenException('Authenticated user required to acknowledge clinical alerts');
     }
     return this.cdsService.acknowledgeAlert(alertId, resolvedBy, body?.overrideReason);
   }
 
-  // ─── Reference Data ───────────────────────────────────────────────────────
+  // ─── Data Governance ──────────────────────────────────────────────────────
 
-  @Get('reference-data/stats')
-  @ApiOperation({ summary: 'Get code system statistics' })
-  async getReferenceDataStats() {
-    return this.referenceDataService.getCodeSystemStats();
+  @Post('governance/policies')
+  @Roles(...GOVERNANCE_ROLES)
+  @ApiOperation({ summary: 'Create a data governance policy' })
+  async createGovernancePolicy(@Body() dto: DataGovernancePolicyDto) {
+    return this.governanceService.createPolicy(dto);
   }
 
-  @Get('reference-data/updates')
-  @ApiOperation({ summary: 'Get reference data update history' })
-  @ApiQuery({ name: 'system', required: false })
+  @Get('governance/policies')
+  @Roles(...GOVERNANCE_ROLES)
+  @ApiOperation({ summary: 'List data governance policies' })
+  async listGovernancePolicies() {
+    return this.governanceService.listPolicies();
+  }
+
+  @Get('governance/audit-trail')
+  @Roles(...GOVERNANCE_ROLES)
+  @ApiOperation({ summary: 'Get data governance audit trail' })
   @ApiQuery({ name: 'limit', required: false, type: Number })
-  async getUpdateHistory(
-    @Query('system') system?: string,
-    @Query('limit', new DefaultValuePipe(10), ParseIntPipe) limit = 10,
+  async getAuditTrail(
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
   ) {
-    return this.referenceDataService.getUpdateHistory(system, limit);
+    return this.governanceService.getAuditTrail(limit);
   }
 
   private assertPatientAccess(req: any, patientId: string): void {
@@ -233,18 +240,10 @@ export class MedicalValidationController {
     if (!user) {
       throw new ForbiddenException('Authenticated user required');
     }
-    const role = user.role;
-    if (role === 'admin' || role === 'super_admin') {
-      return;
+    const roles: string[] = user.roles ?? (user.role ? [user.role] : []);
+    const isPrivileged = roles.some((r) => CLINICAL_ROLES.includes(r));
+    if (!isPrivileged && user.patientId && user.patientId !== patientId) {
+      throw new ForbiddenException('Access denied to patient clinical alerts');
     }
-    const userPatientId = user.patientId ?? user.patient_id;
-    if (userPatientId && userPatientId === patientId) {
-      return;
-    }
-    const assigned = user.assignedPatientIds ?? user.patientIds;
-    if (Array.isArray(assigned) && assigned.includes(patientId)) {
-      return;
-    }
-    throw new ForbiddenException('Not authorized to access this patient\'s clinical alerts');
   }
 }

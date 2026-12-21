@@ -16,9 +16,12 @@ export class CreateConsultationNoteDto {
   @IsNotEmpty()
   appointmentId: string;
 
+  // The note's author is derived from the authenticated caller in
+  // ConsultationService.create(). A physician's value is ignored; only an
+  // admin may author on another doctor's behalf by supplying it (audited).
+  @IsOptional()
   @IsUUID()
-  @IsNotEmpty()
-  doctorId: string;
+  doctorId?: string;
 
   @IsString()
   @IsNotEmpty()

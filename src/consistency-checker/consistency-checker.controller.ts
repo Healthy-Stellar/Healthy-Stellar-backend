@@ -1,4 +1,5 @@
 import { Controller, Get, Post, HttpCode, HttpStatus, Param, Body, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { API_BEARER_AUTH_SCHEME } from '../common/constants/swagger.constants';
 import { ConsistencyCheckerService, ConsistencyReport } from './consistency-checker.service';

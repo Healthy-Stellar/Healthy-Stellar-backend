@@ -82,11 +82,11 @@ export class GdprController {
     // ignored so the compliance log cannot be forged.
     const requestor = {
       userId,
-      patientId: req?.user?.patientId,
-      tenantId: req?.user?.tenantId,
+      patientId: req?.user?.patientId ?? userId,
+      tenantId: req?.user?.organizationId ?? req?.user?.tenantId,
       identity: req?.user,
     };
-    return this.gdprService.createErasureRequest(userId, dto, requestor);
+    return this.gdprService.createErasureRequest(userId, requestor, dto);
   }
 
   @Get('requests')

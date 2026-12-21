@@ -42,7 +42,10 @@ export class IdempotencyInterceptor implements NestInterceptor {
     if (!MUTATING_METHODS.has(req.method)) return next.handle();
 
     const clientKey = req.headers[IDEMPOTENCY_HEADER] as string | undefined;
-    if (!clientKey) return next.handle();
+    if (clientKey === undefined) return next.handle();
+    if (typeof clientKey !== 'string' || !clientKey.trim()) {
+      throw new UnprocessableEntityException('Idempotency-Key must be a non-empty string');
+    }
 
     if (clientKey.length > 256) {
       throw new UnprocessableEntityException('Idempotency-Key must be 256 characters or fewer');
@@ -50,9 +53,11 @@ export class IdempotencyInterceptor implements NestInterceptor {
 
     // Principal is populated by JwtAuthGuard; tenant is the DB-validated one set by TenantInterceptor.
     // Client-supplied headers are never used for namespacing. Anonymous requests are not cached.
-    const userId: string | undefined = req.medicalUser?.id;
+    const userId: string | undefined = req.user?.userId ?? req.medicalUser?.id;
     const tenantId: string | undefined = TenantContext.getTenantId();
-    if (!userId || !tenantId) return next.handle();
+    if (!userId || !tenantId) {
+      throw new UnprocessableEntityException('Idempotency-Key requires an authenticated tenant principal');
+    }
 
     const compositeKey = `${tenantId}:${userId}:${clientKey}`;
     const bodyHash = createHash('sha256').update(JSON.stringify(req.body ?? null)).digest('hex');

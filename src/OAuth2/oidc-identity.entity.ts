@@ -50,7 +50,7 @@ export class OidcIdentity {
   rawClaims: Record<string, unknown> | null;
 
   /** The internal user this OIDC identity is linked to */
-  @ManyToOne(() => User, (user) => user.oidcIdentities, {
+  @ManyToOne(() => User, {
     nullable: false,
     onDelete: 'CASCADE',
   })

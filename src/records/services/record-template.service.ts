@@ -1,17 +1,11 @@
-import {
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  ForbiddenException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Or } from 'typeorm';
+import { Repository } from 'typeorm';
 import { RecordTemplate } from '../entities/record-template.entity';
 import { Record } from '../entities/record.entity';
-import { CreateTemplateDto } from '../dto/create-template.dto';
+import { AccessControlService } from '../../access-control/access-control.service';
 import { CreateRecordFromTemplateDto } from '../dto/create-record-from-template.dto';
-import { RecordsService } from './records.service';
-import { PatientAccessService } from '../../patient-access/patient-access.service';
+import { CreateRecordTemplateDto } from '../dto/create-record-template.dto';
 
 @Injectable()
 export class RecordTemplateService {
@@ -20,81 +14,56 @@ export class RecordTemplateService {
     private readonly templateRepository: Repository<RecordTemplate>,
     @InjectRepository(Record)
     private readonly recordRepository: Repository<Record>,
-    private readonly recordsService: RecordsService,
-    private readonly patientAccessService: PatientAccessService,
+    private readonly accessControlService: AccessControlService,
   ) {}
 
-  async create(providerId: string, dto: CreateTemplateDto): Promise<RecordTemplate> {
-    this.validateSchemaJson(dto.schemaJson);
-
-    const template = this.templateRepository.create({
-      providerId,
-      name: dto.name,
-      recordType: dto.recordType,
-      schemaJson: dto.schemaJson,
-      isPublic: dto.isPublic ?? false,
-    });
-
+  async createTemplate(dto: CreateRecordTemplateDto): Promise<RecordTemplate> {
+    const template = this.templateRepository.create(dto);
     return this.templateRepository.save(template);
   }
 
-  async findAll(providerId: string): Promise<RecordTemplate[]> {
-    return this.templateRepository
-      .createQueryBuilder('t')
-      .where('t.isPublic = :isPublic OR t.providerId = :providerId', {
-        isPublic: true,
-        providerId,
-      })
-      .orderBy('t.createdAt', 'DESC')
-      .getMany();
+  async getTemplates(): Promise<RecordTemplate[]> {
+    return this.templateRepository.find({ order: { createdAt: 'DESC' } });
+  }
+
+  async getTemplateById(id: string): Promise<RecordTemplate> {
+    const template = await this.templateRepository.findOne({ where: { id } });
+    if (!template) {
+      throw new NotFoundException(`Record template ${id} not found`);
+    }
+    return template;
   }
 
   async createRecordFromTemplate(
     templateId: string,
-    providerId: string,
     dto: CreateRecordFromTemplateDto,
+    requesterId: string,
   ): Promise<Record> {
-    const template = await this.templateRepository.findOne({ where: { id: templateId } });
+    const template = await this.getTemplateById(templateId);
 
-    if (!template) {
-      throw new NotFoundException(`Template ${templateId} not found`);
-    }
-
-    if (!template.isPublic && template.providerId !== providerId) {
-      throw new ForbiddenException('Access to this template is not allowed');
-    }
-
-    const hasAccess = await this.patientAccessService.hasAccess(
-      providerId,
+    const hasAccess = await this.accessControlService.verifyAccess(
+      requesterId,
       dto.patientId,
+      'write',
     );
-
     if (!hasAccess) {
       throw new ForbiddenException(
-        'You do not have access to this patient\'s records',
+        'You do not have access to create a record for this patient',
       );
     }
 
-    const mergedSchema = dto.fieldValues
-      ? { ...template.schemaJson, ...dto.fieldValues }
-      : { ...template.schemaJson };
+    if (!dto.patientId) {
+      throw new BadRequestException('patientId is required');
+    }
 
-    return this.recordsService.create(providerId, {
+    const record = this.recordRepository.create({
+      ...template.defaultData,
+      ...dto.data,
       patientId: dto.patientId,
-      recordType: template.recordType,
-      description: dto.description ?? `Created from template: ${template.name}`,
-      content: mergedSchema,
+      templateId: template.id,
+      createdBy: requesterId,
     });
-  }
 
-  private validateSchemaJson(schema: Record<string, any>): void {
-    if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) {
-      throw new BadRequestException('schemaJson must be a valid JSON object');
-    }
-    try {
-      JSON.stringify(schema);
-    } catch {
-      throw new BadRequestException('schemaJson contains non-serializable values');
-    }
+    return this.recordRepository.save(record);
   }
 }

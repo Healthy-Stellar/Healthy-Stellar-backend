@@ -53,6 +53,9 @@ export class Billing {
   @Column({ type: 'varchar', length: 10, nullable: true })
   placeOfService: string;
 
+  @Column({ type: 'varchar', length: 3, default: 'USD' })
+  currency: string;
+
   @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   totalCharges: number;
 

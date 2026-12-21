@@ -28,6 +28,7 @@ export class PkceService {
   /** Authorization code TTL in seconds (Redis EX). */
   private readonly CODE_TTL_SECONDS = 60;
   private readonly KEY_PREFIX = 'oauth2:code:';
+  private readonly OIDC_STATE_PREFIX = 'oauth2:oidc:state:';
 
   constructor(@Inject(OAUTH2_REDIS) private readonly redis: Redis) {}
 
@@ -120,5 +121,60 @@ export class PkceService {
       .update(verifier)
       .digest('base64url');
     return computed === challenge;
+  }
+
+  // ---------------------------------------------------------------------------
+  // OIDC authorization flow helpers (state / nonce / PKCE verifier)
+  // ---------------------------------------------------------------------------
+
+  /** Generate a high-entropy PKCE code_verifier (base64url, 43+ chars). */
+  generateCodeVerifier(): string {
+    return crypto.randomBytes(32).toString('base64url');
+  }
+
+  /** Derive the S256 code_challenge from a code_verifier. */
+  generateCodeChallenge(verifier: string): string {
+    return crypto
+      .createHash('sha256')
+      .update(verifier)
+      .digest('base64url');
+  }
+
+  /** Generate a random opaque value suitable for state or nonce. */
+  generateRandomValue(bytes = 32): string {
+    return crypto.randomBytes(bytes).toString('base64url');
+  }
+
+  /**
+   * Persist OIDC flow state (state, nonce, PKCE verifier, provider, redirect)
+   * server-side under `oauth2:oidc:state:<state>` with a TTL.
+   */
+  async storeOidcState(
+    state: string,
+    payload: Record<string, unknown>,
+    ttlSeconds = 600,
+  ): Promise<void> {
+    await this.redis.set(
+      this.OIDC_STATE_PREFIX + state,
+      JSON.stringify(payload),
+      'EX',
+      ttlSeconds,
+    );
+  }
+
+  /**
+   * Atomically consume OIDC flow state via GETDEL so it can only be used once.
+   * Returns null when the state is unknown or expired.
+   */
+  async consumeOidcState<T = Record<string, unknown>>(state: string): Promise<T | null> {
+    const raw = await this.redis.getdel(this.OIDC_STATE_PREFIX + state);
+    if (!raw) {
+      return null;
+    }
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    }
   }
 }

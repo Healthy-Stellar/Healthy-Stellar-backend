@@ -33,6 +33,7 @@ interface AuthenticatedRequest {
     id?: string;
     userId?: string;
     sub?: string;
+    organizationId?: string;
     tenantId?: string;
     role?: string;
     roles?: string[];
@@ -107,13 +108,16 @@ export class QueueController {
     description:
       'Opens a Server-Sent Events stream for real-time updates on a job\'s lifecycle.',
   })
-  streamJobStatus(
+  @ApiResponse({ status: 404, description: 'Job not found', type: JobNotFoundResponse })
+  async streamJobStatus(
     @Param('jobId') jobId: string,
     @Req() req: AuthenticatedRequest,
-  ): Observable<MessageEvent> {
+  ): Promise<Observable<MessageEvent>> {
     this.logger.debug(`Streaming job status for: ${jobId}`);
     const caller = this.getCallerContext(req);
-    return this.queueService.subscribeToAuthorizedJob(jobId, caller).pipe(
+    // Awaited so an unauthorized caller gets an HTTP 404 before any SSE headers are sent.
+    const updates = await this.queueService.subscribeToAuthorizedJob(jobId, caller);
+    return updates.pipe(
       map((status) => ({
         data: this.formatStatusResponse(status),
       } as MessageEvent)),
@@ -182,7 +186,8 @@ export class QueueController {
     const roles = user.roles ?? (user.role ? [user.role] : []);
     return {
       userId: user.id ?? user.userId ?? user.sub,
-      tenantId: user.tenantId,
+      // Same precedence JwtAuthGuard uses to resolve the principal's tenant.
+      tenantId: user.organizationId ?? user.tenantId,
       isAdmin: roles.some((role) =>
         ['admin', 'tenant_admin', 'super_admin'].includes(
           String(role).toLowerCase(),

@@ -13,6 +13,7 @@ import { TenantContext } from '../context/tenant.context';
 import { TenantService } from '../services/tenant.service';
 import { TenantDatabaseRoutingService } from '../../database/tenant-database-routing.service';
 import { DataResidencyRegion } from '../../enums/data-residency.enum';
+import { UserRole } from '../../auth/entities/user.entity';
 
 @Injectable()
 export class TenantInterceptor implements NestInterceptor {
@@ -51,7 +52,7 @@ export class TenantInterceptor implements NestInterceptor {
     let tenant: any;
 
     if (user) {
-      const isSuperAdmin = user.role === 'SUPER_ADMIN';
+      const isSuperAdmin = user.role === UserRole.SUPER_ADMIN;
       const principalTenantId = user.organizationId ?? user.tenantId;
 
       if (!isSuperAdmin) {
@@ -88,7 +89,7 @@ export class TenantInterceptor implements NestInterceptor {
 
     // Enforce membership after authentication: the resolved tenant must match
     // the authenticated principal's tenant unless the principal is SUPER_ADMIN.
-    if (user && user.role !== 'SUPER_ADMIN') {
+    if (user && user.role !== UserRole.SUPER_ADMIN) {
       const principalTenantId = user.organizationId ?? user.tenantId;
       if (!principalTenantId || principalTenantId !== tenant.id) {
         throw new ForbiddenException('Tenant does not match authenticated principal');

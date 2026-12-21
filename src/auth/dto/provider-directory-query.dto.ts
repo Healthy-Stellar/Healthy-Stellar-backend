@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { PaginationDto } from '../../common/dto/pagination.dto';
 
 export class ProviderDirectoryQueryDto extends PaginationDto {
   @IsOptional()

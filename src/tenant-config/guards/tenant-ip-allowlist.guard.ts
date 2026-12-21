@@ -1,98 +1,69 @@
 import {
-  Injectable,
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  Injectable,
   Logger,
 } from '@nestjs/common';
-import { Request } from 'express';
-import { TenantConfigService } from '../services/tenant-config.service';
-import { SUPPORTED_CONFIG_KEYS } from '../constants/config-keys.constant';
+import { Reflector } from '@nestjs/core';
+import { IS_PUBLIC_KEY } from '../../auth/decorators/public.decorator';
+import { TenantConfigService } from '../tenant-config.service';
 
-function ipToInt(ip: string): number {
-  return ip.split('.').reduce((acc, octet) => (acc << 8) + parseInt(octet, 10), 0) >>> 0;
-}
-
-function isInCidr(ip: string, cidr: string): boolean {
-  const [range, bits] = cidr.split('/');
-  if (!bits) return ip === range;
-  const mask = ~((1 << (32 - parseInt(bits, 10))) - 1) >>> 0;
-  return (ipToInt(ip) & mask) === (ipToInt(range) & mask);
-}
-
-function getClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) {
-    return (Array.isArray(forwarded) ? forwarded[0] : forwarded).split(',')[0].trim();
-  }
-  const realIp = req.headers['x-real-ip'];
-  if (realIp) {
-    return Array.isArray(realIp) ? realIp[0] : realIp;
-  }
-  return req.ip || req.socket?.remoteAddress || '';
-}
-
+/**
+ * Enforces per-tenant IP allowlists.
+ *
+ * Runs as a global guard after JwtAuthGuard, so `request.user` is populated
+ * for authenticated requests. Public routes are skipped.
+ */
 @Injectable()
 export class TenantIpAllowlistGuard implements CanActivate {
   private readonly logger = new Logger(TenantIpAllowlistGuard.name);
 
-  constructor(private readonly tenantConfigService: TenantConfigService) {}
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly tenantConfigService: TenantConfigService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<Request>();
-    const tenantId = this.extractTenantId(request);
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) {
+      return true;
+    }
+
+    const request = context.switchToHttp().getRequest();
+    const tenantId: string | undefined =
+      request.user?.tenantId ?? request.tenantId;
 
     if (!tenantId) {
       return true;
     }
 
-    const allowlist = await this.tenantConfigService.get<string[]>(
-      tenantId,
-      SUPPORTED_CONFIG_KEYS.IP_ALLOWLIST,
-    );
-
-    if (!allowlist || !Array.isArray(allowlist) || allowlist.length === 0) {
+    const allowlist = await this.tenantConfigService.getIpAllowlist(tenantId);
+    if (!allowlist || allowlist.length === 0) {
       return true;
     }
 
-    const clientIp = getClientIp(request);
-
-    if (!clientIp) {
-      this.logger.warn(`Unable to determine client IP for tenant ${tenantId}`);
-      throw new ForbiddenException('IP address validation failed');
-    }
-
-    const allowed = allowlist.some((entry) =>
-      entry.includes('/') ? isInCidr(clientIp, entry) : clientIp === entry,
-    );
-
-    if (!allowed) {
-      this.logger.warn(`IP ${clientIp} not in allowlist for tenant ${tenantId}`);
-      throw new ForbiddenException('Access from this IP address is not allowed');
+    const clientIp = this.extractClientIp(request);
+    if (!clientIp || !allowlist.includes(clientIp)) {
+      this.logger.warn(
+        `Blocked request from non-allowlisted IP ${clientIp ?? 'unknown'} for tenant ${tenantId}`,
+      );
+      throw new ForbiddenException(
+        'Access denied: IP address is not allowlisted for this tenant',
+      );
     }
 
     return true;
   }
 
-  /**
-   * Resolves the tenant to enforce the IP allowlist for.
-   *
-   * SECURITY: This must ALWAYS be derived from the authenticated user's own
-   * session/JWT (`request.user`), never from client-controlled input such as
-   * `request.params`, `request.query`, or request headers (e.g. `x-tenant-id`).
-   * Trusting client-supplied tenant identifiers here would let a caller name
-   * a different, unprotected tenant and bypass allowlist enforcement entirely,
-   * or spoof a header to redirect enforcement to a tenant of their choosing.
-   */
-  private extractTenantId(request: any): string | null {
-    if (request.user?.tenantId) {
-      return request.user.tenantId;
+  private extractClientIp(request: any): string | undefined {
+    const forwarded = request.headers?.['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.length > 0) {
+      return forwarded.split(',')[0].trim();
     }
-
-    if (request.user?.organizationId) {
-      return request.user.organizationId;
-    }
-
-    return null;
+    return request.ip ?? request.socket?.remoteAddress;
   }
 }
