@@ -12,6 +12,7 @@ import {
   SurgicalOutcome,
   RoomBooking,
   SurgicalChecklist,
+  SurgicalChecklistPhase,
   CaseStatus,
 } from './entities';
 import { SubmitSurgicalChecklistDto } from './dto';
@@ -80,6 +81,7 @@ describe('SurgicalService — pre-operative checklist', () => {
       surgicalCaseRepo.findOne.mockResolvedValue(null);
 
       const dto: SubmitSurgicalChecklistDto = {
+        phase: SurgicalChecklistPhase.SIGN_IN,
         items: [{ label: 'Site marked', completed: true }],
       };
 
@@ -92,6 +94,7 @@ describe('SurgicalService — pre-operative checklist', () => {
       checklistRepo.findOne.mockResolvedValue(null);
 
       const dto: SubmitSurgicalChecklistDto = {
+        phase: SurgicalChecklistPhase.SIGN_IN,
         items: [
           { label: 'Patient identity confirmed', completed: true },
           { label: 'Site marked and verified', completed: false },
@@ -115,6 +118,7 @@ describe('SurgicalService — pre-operative checklist', () => {
       checklistRepo.findOne.mockResolvedValue(null);
 
       const dto: SubmitSurgicalChecklistDto = {
+        phase: SurgicalChecklistPhase.SIGN_IN,
         items: [
           { label: 'Patient identity confirmed', completed: true },
           { label: 'Site marked and verified', completed: true },
@@ -132,6 +136,7 @@ describe('SurgicalService — pre-operative checklist', () => {
       checklistRepo.findOne.mockResolvedValue(null);
 
       const dto: SubmitSurgicalChecklistDto = {
+        phase: SurgicalChecklistPhase.SIGN_IN,
         items: [{ label: 'Patient identity confirmed', completed: true }],
       };
 
@@ -159,6 +164,7 @@ describe('SurgicalService — pre-operative checklist', () => {
       checklistRepo.findOne.mockResolvedValue(existingChecklist);
 
       const dto: SubmitSurgicalChecklistDto = {
+        phase: SurgicalChecklistPhase.SIGN_IN,
         items: [{ id: 'item-1', label: 'Patient identity confirmed', completed: true }],
       };
 
@@ -167,10 +173,30 @@ describe('SurgicalService — pre-operative checklist', () => {
       expect(auditService.log).not.toHaveBeenCalled();
     });
 
+    it('looks up and stores the checklist per phase, stamping the tenant', async () => {
+      checklistRepo.findOne.mockResolvedValue(null);
+
+      const dto: SubmitSurgicalChecklistDto = {
+        phase: SurgicalChecklistPhase.TIME_OUT,
+        items: [{ label: 'Antibiotic prophylaxis given', completed: false }],
+      };
+
+      const result = await service.submitChecklist('case-1', dto, 'surgeon-1', 'tenant-a');
+
+      expect(checklistRepo.findOne).toHaveBeenCalledWith({
+        where: { surgicalCaseId: 'case-1', phase: SurgicalChecklistPhase.TIME_OUT },
+      });
+      expect(result).toMatchObject({
+        surgicalCaseId: 'case-1',
+        phase: SurgicalChecklistPhase.TIME_OUT,
+        tenantId: 'tenant-a',
+      });
+    });
+
     it('does not mark an empty checklist as complete', async () => {
       checklistRepo.findOne.mockResolvedValue(null);
 
-      const dto: SubmitSurgicalChecklistDto = { items: [] };
+      const dto: SubmitSurgicalChecklistDto = { phase: SurgicalChecklistPhase.SIGN_IN, items: [] };
 
       const result = await service.submitChecklist('case-1', dto, 'nurse-1');
 
@@ -183,31 +209,50 @@ describe('SurgicalService — pre-operative checklist', () => {
 
   describe('getChecklistForCase', () => {
     it('throws NotFoundException when no checklist exists for the case', async () => {
-      checklistRepo.findOne.mockResolvedValue(null);
+      checklistRepo.find.mockResolvedValue([]);
 
       await expect(service.getChecklistForCase('case-1')).rejects.toThrow(NotFoundException);
     });
 
-    it('returns the checklist when found', async () => {
-      const checklist = { id: 'checklist-1', surgicalCaseId: 'case-1', items: [] };
-      checklistRepo.findOne.mockResolvedValue(checklist);
+    it('returns every recorded phase in WHO order', async () => {
+      checklistRepo.find.mockResolvedValue([
+        { id: 'c3', surgicalCaseId: 'case-1', phase: SurgicalChecklistPhase.SIGN_OUT, items: [] },
+        { id: 'c1', surgicalCaseId: 'case-1', phase: SurgicalChecklistPhase.SIGN_IN, items: [] },
+        { id: 'c2', surgicalCaseId: 'case-1', phase: SurgicalChecklistPhase.TIME_OUT, items: [] },
+      ]);
 
       const result = await service.getChecklistForCase('case-1');
 
-      expect(result).toEqual(checklist);
+      expect(checklistRepo.find).toHaveBeenCalledWith({ where: { surgicalCaseId: 'case-1' } });
+      expect(result.map((c) => c.phase)).toEqual([
+        SurgicalChecklistPhase.SIGN_IN,
+        SurgicalChecklistPhase.TIME_OUT,
+        SurgicalChecklistPhase.SIGN_OUT,
+      ]);
     });
   });
 
   // ─── startSurgery gating ──────────────────────────────────────────────────
 
-  describe('startSurgery — checklist gating', () => {
+  describe('startSurgery — WHO checklist gating', () => {
     const startDto = { actualStartTime: new Date() };
 
+    const phase = (p: SurgicalChecklistPhase, complete: boolean) => ({
+      id: `checklist-${p}`,
+      surgicalCaseId: 'case-1',
+      phase: p,
+      items: [
+        { id: '1', label: 'A', completed: true },
+        { id: '2', label: 'B', completed: complete },
+      ],
+      isComplete: complete,
+    });
+
     it('throws BadRequestException when no checklist exists for the case', async () => {
-      checklistRepo.findOne.mockResolvedValue(null);
+      checklistRepo.find.mockResolvedValue([]);
 
       await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        BadRequestException,
+        'incomplete: SIGN_IN, TIME_OUT',
       );
     });
 

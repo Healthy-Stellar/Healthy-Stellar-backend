@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { PaymentService } from './payment.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { Payment } from '../entities/payment.entity';
@@ -16,6 +16,7 @@ describe('PaymentService', () => {
   let lineItemRepository: Repository<BillingLineItem>;
 
   const mockPaymentRepository = {
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
     create: jest.fn(),
     save: jest.fn(),
     findOne: jest.fn(),
@@ -37,10 +38,26 @@ describe('PaymentService', () => {
     sendInvoiceEmail: jest.fn().mockResolvedValue(undefined),
   };
 
+  const manager = {
+    findOne: (entity: unknown, options: any) => entity === Payment
+      ? mockPaymentRepository.findOne(options) : mockBillingRepository.findOne(options),
+    create: (_entity: unknown, input: any) => mockPaymentRepository.create(input),
+    save: (entity: unknown, value: any) => entity === Payment
+      ? mockPaymentRepository.save(value) : mockBillingRepository.save(value),
+  };
+  const dataSource = {
+    transaction: (work: (m: typeof manager) => unknown) => work(manager),
+    createQueryRunner: () => ({
+      manager, connect: jest.fn(), startTransaction: jest.fn(),
+      commitTransaction: jest.fn(), rollbackTransaction: jest.fn(), release: jest.fn(),
+    }),
+  };
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentService,
+        { provide: DataSource, useValue: dataSource },
         {
           provide: InvoicePdfService,
           useValue: mockInvoicePdfService,

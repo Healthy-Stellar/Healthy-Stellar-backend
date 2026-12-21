@@ -9,13 +9,17 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { LessThanOrEqual, IsNull, Repository } from 'typeorm';
+import { LessThanOrEqual, IsNull, Not, Repository } from 'typeorm';
 import {
   BreakGlassAccess,
   BreakGlassStatus,
 } from '../entities/break-glass-access.entity';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { NotificationsService } from '../../notifications/services/notifications.service';
+
+import { TenantContext } from '../../tenant/context/tenant.context';
+import { Patient } from '../../patients/entities/patient.entity';
+import { User } from '../../auth/entities/user.entity';
 
 /** Default TTL for a break-glass session (configurable via env) */
 const DEFAULT_BREAK_GLASS_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
@@ -50,7 +54,11 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    this.sweepTimer = setInterval(() => this.runSweep(), SWEEP_INTERVAL_MS);
+    this.sweepTimer = setInterval(() => {
+      void this.sweep({ tenantId: Not(IsNull()) }).catch((error) =>
+        this.logger.error('Break-glass sweep failed', error),
+      );
+    }, SWEEP_INTERVAL_MS);
     this.logger.log(
       `BreakGlassService initialized: ttl=${this.ttlMs}ms, reviewSla=${this.reviewSlaMs}ms`,
     );
@@ -63,6 +71,12 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+
+  private requireTenant(): string {
+    const tenantId = TenantContext.getTenantId();
+    if (!tenantId) throw new ForbiddenException('Tenant context required');
+    return tenantId;
+  }
 
   // ── Grant break-glass access ───────────────────────────────────────────────
 
@@ -78,8 +92,18 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    const tenantId = this.requireTenant();
+    const manager = this.breakGlassRepo.manager;
+    const grantee = await manager.exists(User, { where: { id: granteeId, organizationId: tenantId } });
+    if (!grantee) throw new ForbiddenException('Grantee does not belong to the tenant');
+    const registeredInTenant = await manager.createQueryBuilder(Patient, 'patient')
+      .innerJoin(User, 'registrar', 'CAST(registrar.id AS varchar) = patient.registeredBy')
+      .where('patient.id = :patientId AND registrar.organizationId = :tenantId', { patientId, tenantId })
+      .getExists();
+    if (!registeredInTenant) throw new NotFoundException('Patient not found in this tenant');
+
     const existing = await this.breakGlassRepo.findOne({
-      where: { granteeId, patientId, status: BreakGlassStatus.ACTIVE },
+      where: { tenantId, granteeId, patientId, status: BreakGlassStatus.ACTIVE },
     });
     if (existing) {
       throw new BadRequestException(
@@ -90,6 +114,7 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
     const expiresAt = new Date(Date.now() + this.ttlMs);
 
     const access = this.breakGlassRepo.create({
+      tenantId,
       granteeId,
       patientId,
       justification: justification.trim(),
@@ -133,12 +158,11 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
 
   async hasActiveBreakGlassAccess(granteeId: string, patientId: string): Promise<boolean> {
     const access = await this.breakGlassRepo.findOne({
-      where: { granteeId, patientId, status: BreakGlassStatus.ACTIVE },
+      where: { tenantId: this.requireTenant(), granteeId, patientId, status: BreakGlassStatus.ACTIVE },
     });
     if (!access) return false;
     if (new Date() > access.expiresAt) {
-      access.status = BreakGlassStatus.EXPIRED;
-      await this.breakGlassRepo.save(access);
+      await this.breakGlassRepo.update({ id: access.id, tenantId: this.requireTenant(), status: BreakGlassStatus.ACTIVE }, { status: BreakGlassStatus.EXPIRED });
       return false;
     }
     return true;
@@ -150,19 +174,28 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
     reviewNotes: string,
     outcome: 'approved' | 'denied',
   ): Promise<BreakGlassAccess> {
-    const access = await this.breakGlassRepo.findOne({ where: { id: accessId } });
+    const access = await this.breakGlassRepo.findOne({ where: { id: accessId, tenantId: this.requireTenant() } });
     if (!access) throw new NotFoundException(`Break-glass access ${accessId} not found`);
+    if (access.granteeId === reviewerId) throw new ForbiddenException('Cannot review your own emergency access');
+    if (access.reviewedAt) throw new BadRequestException('Break-glass access has already been reviewed');
+    if (outcome !== 'approved' && outcome !== 'denied') throw new BadRequestException('Invalid review outcome');
     if (access.status !== BreakGlassStatus.ACTIVE && access.status !== BreakGlassStatus.EXPIRED) {
       throw new BadRequestException(`Break-glass access is already ${access.status.toLowerCase()}`);
     }
 
-    access.reviewedBy = reviewerId;
-    access.reviewedAt = new Date();
-    access.reviewNotes = reviewNotes.trim();
-    access.reviewOutcome = outcome;
-    access.status = BreakGlassStatus.REVIEWED;
-
-    const saved = await this.breakGlassRepo.save(access);
+    const review = {
+      reviewedBy: reviewerId,
+      reviewedAt: new Date(),
+      reviewNotes: reviewNotes.trim(),
+      reviewOutcome: outcome,
+      status: outcome === 'denied' && access.status === BreakGlassStatus.ACTIVE
+        ? BreakGlassStatus.REVOKED : access.status,
+    };
+    const updated = await this.breakGlassRepo.update({
+      id: access.id, tenantId: this.requireTenant(), status: access.status, reviewedAt: IsNull(),
+    }, review);
+    if (updated.affected !== 1) throw new BadRequestException('Break-glass access changed during review');
+    const saved = Object.assign(access, review);
 
     await this.auditLogService.log({
       entityType: 'BreakGlassAccess',
@@ -178,7 +211,7 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getUnreviewedAccesses(includeWithinSla = false): Promise<BreakGlassAccess[]> {
-    const where: any = { status: BreakGlassStatus.ACTIVE, reviewedBy: IsNull() };
+    const where: any = { tenantId: this.requireTenant(), reviewedAt: IsNull() };
     if (!includeWithinSla) {
       where.createdAt = LessThanOrEqual(new Date(Date.now() - this.reviewSlaMs));
     }
@@ -186,10 +219,14 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getBreachOfSlaAccesses(): Promise<BreakGlassAccess[]> {
+    return this.findBreaches({ tenantId: this.requireTenant() });
+  }
+
+  private findBreaches(scope: import('typeorm').FindOptionsWhere<BreakGlassAccess>) {
     return this.breakGlassRepo.find({
       where: {
-        status: BreakGlassStatus.ACTIVE,
-        reviewedBy: IsNull(),
+        ...scope,
+        reviewedAt: IsNull(),
         createdAt: LessThanOrEqual(new Date(Date.now() - this.reviewSlaMs)),
       },
       order: { createdAt: 'DESC' },
@@ -197,13 +234,17 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
   }
 
   async runSweep(): Promise<{ expired: number; slaBreaches: number }> {
+    return this.sweep({ tenantId: this.requireTenant() });
+  }
+
+  private async sweep(scope: import('typeorm').FindOptionsWhere<BreakGlassAccess>) {
     const expireResult = await this.breakGlassRepo.update(
-      { status: BreakGlassStatus.ACTIVE, expiresAt: LessThanOrEqual(new Date()) },
+      { ...scope, status: BreakGlassStatus.ACTIVE, expiresAt: LessThanOrEqual(new Date()) },
       { status: BreakGlassStatus.EXPIRED },
     );
     const expired = expireResult.affected ?? 0;
 
-    const slaBreaches = await this.getBreachOfSlaAccesses();
+    const slaBreaches = await this.findBreaches(scope);
     for (const breach of slaBreaches) {
       await this.auditLogService.log({
         entityType: 'BreakGlassAccess',
@@ -221,22 +262,19 @@ export class BreakGlassService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getAllForPatient(patientId: string): Promise<BreakGlassAccess[]> {
-    return this.breakGlassRepo.find({ where: { patientId }, order: { createdAt: 'DESC' } });
+    return this.breakGlassRepo.find({ where: { patientId, tenantId: this.requireTenant() }, order: { createdAt: 'DESC' } });
   }
 
   async getAllForGrantee(granteeId: string): Promise<BreakGlassAccess[]> {
-    return this.breakGlassRepo.find({ where: { granteeId }, order: { createdAt: 'DESC' } });
+    return this.breakGlassRepo.find({ where: { granteeId, tenantId: this.requireTenant() }, order: { createdAt: 'DESC' } });
   }
 
   async revokeAccess(accessId: string, revokedBy: string, reason: string): Promise<BreakGlassAccess> {
-    const access = await this.breakGlassRepo.findOne({ where: { id: accessId } });
+    const access = await this.breakGlassRepo.findOne({ where: { id: accessId, tenantId: this.requireTenant() } });
     if (!access) throw new NotFoundException(`Break-glass access ${accessId} not found`);
 
-    access.status = BreakGlassStatus.REVOKED;
-    access.reviewedBy = revokedBy;
-    access.reviewedAt = new Date();
-    access.reviewNotes = reason.trim();
-    const saved = await this.breakGlassRepo.save(access);
+    await this.breakGlassRepo.update({ id: accessId, tenantId: this.requireTenant() }, { status: BreakGlassStatus.REVOKED });
+    const saved = Object.assign(access, { status: BreakGlassStatus.REVOKED });
 
     await this.auditLogService.log({
       entityType: 'BreakGlassAccess',

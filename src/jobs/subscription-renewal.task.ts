@@ -1,14 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
+import { Repository, DataSource, EntityManager, LessThanOrEqual } from 'typeorm';
 import { PatientSubscription } from '../billing/entities/patient-subscription.entity';
 import { Billing } from '../billing/entities/billing.entity';
 import { BillingLineItem } from '../billing/entities/billing-line-item.entity';
 import { Payment } from '../billing/entities/payment.entity';
 import { SubscriptionStatus, PaymentStatus, PaymentMethod } from '../common/enums';
 import { SubscriptionService } from '../billing/services/subscription.service';
-import { PaymentService } from '../billing/services/payment.service';
 import { v4 as uuidv4 } from 'uuid';
 import { RedisLockService } from '../common/utils/redis-lock.service';
 
@@ -27,14 +26,7 @@ export class SubscriptionRenewalTask {
   constructor(
     @InjectRepository(PatientSubscription)
     private readonly subscriptionRepo: Repository<PatientSubscription>,
-    @InjectRepository(Billing)
-    private readonly billingRepo: Repository<Billing>,
-    @InjectRepository(BillingLineItem)
-    private readonly lineItemRepo: Repository<BillingLineItem>,
-    @InjectRepository(Payment)
-    private readonly paymentRepo: Repository<Payment>,
     private readonly subscriptionService: SubscriptionService,
-    private readonly paymentService: PaymentService,
     private readonly dataSource: DataSource,
     private readonly redisLock: RedisLockService,
   ) {}
@@ -56,7 +48,10 @@ export class SubscriptionRenewalTask {
     const errors: string[] = [];
 
     try {
-      const subscriptions = await this.subscriptionService.getSubscriptionsDueForRenewal();
+      const subscriptions = await this.subscriptionRepo.find({
+        where: { status: SubscriptionStatus.ACTIVE, nextBillingDate: LessThanOrEqual(new Date()) },
+        relations: ['plan'],
+      });
 
       this.logger.log(`Found ${subscriptions.length} subscriptions due for renewal`);
 
@@ -90,7 +85,7 @@ export class SubscriptionRenewalTask {
     // Check if subscription should be renewed
     if (!subscription.autoRenew) {
       this.logger.log(`Subscription ${subscription.id} has auto-renew disabled, skipping`);
-      await this.handleNonRenewingSubscription(subscription);
+      await this.subscriptionRepo.update(subscription.id, { status: SubscriptionStatus.EXPIRED });
       return;
     }
 
@@ -105,10 +100,22 @@ export class SubscriptionRenewalTask {
 
   private async generateAndChargeRenewalInvoice(subscription: PatientSubscription): Promise<void> {
     const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-
     try {
+      await queryRunner.connect();
+      await queryRunner.startTransaction();
+      const current = await queryRunner.manager.findOne(PatientSubscription, {
+        where: { id: subscription.id, status: SubscriptionStatus.ACTIVE, autoRenew: true, nextBillingDate: LessThanOrEqual(new Date()) },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!current || await queryRunner.manager.exists(Payment, {
+        where: { billing: { subscriptionId: subscription.id }, status: PaymentStatus.PENDING },
+      })) {
+        await queryRunner.commitTransaction();
+        return;
+      }
+      current.plan = subscription.plan;
+      subscription = current;
+
       // Generate invoice number
       const result = await queryRunner.manager.query(`SELECT nextval('billing_invoice_seq') AS seq`);
       const seq = String(result[0].seq).padStart(8, '0');
@@ -163,7 +170,7 @@ export class SubscriptionRenewalTask {
       await queryRunner.manager.save(Payment, payment);
 
       // Attempt to process payment via the configured gateway
-      const outcome = await this.simulatePaymentProcessing(payment, subscription);
+      const outcome = await this.simulatePaymentProcessing(payment, subscription, queryRunner.manager);
 
       if (outcome === 'success') {
         // Update billing
@@ -173,18 +180,23 @@ export class SubscriptionRenewalTask {
         await queryRunner.manager.save(Billing, savedBilling);
 
         // Update subscription
-        await this.subscriptionService.resetFailedPaymentCount(subscription.id);
-        await this.subscriptionService.updateNextBillingDate(subscription.id);
+        const periodStart = new Date(subscription.currentPeriodEnd);
+        const periodEnd = this.subscriptionService.calculatePeriodEnd(periodStart, subscription.cadence);
+        subscription.currentPeriodStart = periodStart;
+        subscription.currentPeriodEnd = periodEnd;
+        subscription.nextBillingDate = periodEnd;
+        subscription.consecutiveFailedPayments = 0;
         subscription.lastPaymentDate = new Date();
         await queryRunner.manager.save(PatientSubscription, subscription);
 
         await queryRunner.commitTransaction();
         this.logger.log(`Successfully renewed subscription ${subscription.id}`);
       } else if (outcome === 'declined') {
-        await queryRunner.rollbackTransaction();
-
-        // Handle failed payment
-        await this.handleFailedPayment(subscription, payment);
+        subscription.consecutiveFailedPayments += 1;
+        subscription.status = subscription.consecutiveFailedPayments >= subscription.maxFailedPaymentsBeforeSuspension
+          ? SubscriptionStatus.SUSPENDED : SubscriptionStatus.PAST_DUE;
+        await queryRunner.manager.save(PatientSubscription, subscription);
+        await queryRunner.commitTransaction();
       } else {
         // No gateway configured: leave payment PENDING, do not suspend or dunning
         await queryRunner.commitTransaction();
@@ -193,7 +205,7 @@ export class SubscriptionRenewalTask {
         );
       }
     } catch (error) {
-      await queryRunner.rollbackTransaction();
+      if (queryRunner.isTransactionActive) await queryRunner.rollbackTransaction();
       throw error;
     } finally {
       await queryRunner.release();
@@ -203,6 +215,7 @@ export class SubscriptionRenewalTask {
   private async simulatePaymentProcessing(
     payment: Payment,
     subscription: PatientSubscription,
+    manager: EntityManager,
   ): Promise<PaymentChargeOutcome> {
     const gateway = this.getPaymentGateway();
     if (!gateway) {
@@ -217,10 +230,10 @@ export class SubscriptionRenewalTask {
     if (outcome === 'success') {
       payment.status = PaymentStatus.COMPLETED;
       payment.postedDate = new Date();
-      await this.paymentRepo.save(payment);
+      await manager.save(Payment, payment);
     } else if (outcome === 'declined') {
       payment.status = PaymentStatus.FAILED;
-      await this.paymentRepo.save(payment);
+      await manager.save(Payment, payment);
     }
 
     return outcome;
@@ -240,3 +253,4 @@ export class SubscriptionRenewalTask {
     const gateway = (this as unknown as { paymentGateway?: PaymentGateway }).paymentGateway;
     return gateway ?? null;
   }
+}

@@ -35,6 +35,7 @@ import {
   UpdateSurgicalOutcomeDto,
   ScheduleQueryDto,
   QualityMetricsQueryDto,
+  SubmitSurgicalChecklistDto,
   CreateInstrumentDto,
   UpdateInstrumentDto,
   AssignInstrumentSetDto,
@@ -98,7 +99,12 @@ export class SurgicalController {
     @Body() dto: SubmitSurgicalChecklistDto,
     @Req() req: any,
   ) {
-    return this.surgicalService.submitChecklist(id, dto, req.user.userId);
+    return this.surgicalService.submitChecklist(
+      id,
+      dto,
+      req.user.userId,
+      req.user.organizationId ?? req.user.tenantId,
+    );
   }
 
   @Get('cases/:id/checklist')

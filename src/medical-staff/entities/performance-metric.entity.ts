@@ -1,3 +1,6 @@
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, CreateDateColumn } from 'typeorm';
+import { Doctor } from './doctor.entity';
+
 @Entity('performance_metrics')
 export class PerformanceMetric {
   @PrimaryGeneratedColumn('uuid')

@@ -98,6 +98,9 @@ export class OidcController {
     @Query('state') state: string,
     @Res() res: Response,
   ) {
+    if (!code || !state) {
+      throw new BadRequestException('Missing code or state');
+    }
     const result = await this.oidcService.handleCallback(provider, code, state);
     const redirectTo = this.resolveRedirectTo(result.redirectTo);
     const oneTimeCode = this.issueOneTimeCode(result.accessToken);

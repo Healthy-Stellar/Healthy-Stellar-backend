@@ -254,6 +254,8 @@ const schedulerEnabled = process.env.SCHEDULER_ENABLED === 'true';
       provide: APP_PIPE,
       useClass: MedicalDataValidationPipe,
     },
+    // CustomThrottlerGuard relies on Express `req.ip`, which is only trustworthy
+    // when `trust proxy` is configured (see `resolveTrustProxy` in main.ts).
     {
       provide: APP_GUARD,
       useClass: CustomThrottlerGuard,

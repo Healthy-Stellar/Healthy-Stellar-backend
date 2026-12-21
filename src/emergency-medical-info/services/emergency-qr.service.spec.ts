@@ -233,5 +233,102 @@ describe('EmergencyQrService', () => {
 
       await expect(svc.verify(tampered)).rejects.toThrow('QR signature invalid');
     });
+
+    it('rejects a signed payload when issuedAt exceeds the 30-day rotation window', async () => {
+      const expiredDate = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+      const record = makeRecord({ qrOptIn: true, qrToken: MOCK_TOKEN, qrIssuedAt: expiredDate });
+      const module: TestingModule = await buildModule(record);
+      const svc = module.get(EmergencyQrService);
+
+      const payload = await (svc as any).buildPayload(record);
+      await expect(svc.verify(JSON.stringify(payload))).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects a signed payload when the patient has revoked opt-in', async () => {
+      const issuedRecord = makeRecord({ qrOptIn: true, qrToken: MOCK_TOKEN, qrIssuedAt: new Date() });
+      const revokedRecord = makeRecord({ qrOptIn: false, qrToken: null, qrIssuedAt: null });
+      const repo = {
+        findOne: jest.fn().mockResolvedValue(revokedRecord),
+        save: jest.fn().mockImplementation(async (r) => r),
+      };
+      const config = {
+        get: jest.fn().mockImplementation((key: string, def?: string) => {
+          if (key === 'QR_HMAC_SECRET') return 'test-qr-secret';
+          if (key === 'APP_URL') return 'http://localhost:3000';
+          return def ?? '';
+        }),
+      };
+      const mod = await Test.createTestingModule({
+        providers: [
+          EmergencyQrService,
+          { provide: getRepositoryToken(EmergencyMedicalInfo), useValue: repo },
+          { provide: ConfigService, useValue: config },
+          { provide: EmergencyMedicalInfoService, useValue: { getLastUpdater: jest.fn().mockResolvedValue(null) } },
+        ],
+      }).compile();
+      const svc = mod.get(EmergencyQrService);
+
+      const payload = await (svc as any).buildPayload(issuedRecord);
+      await expect(svc.verify(JSON.stringify(payload))).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects a signed payload after the token has been rotated', async () => {
+      const oldRecord = makeRecord({ qrOptIn: true, qrToken: MOCK_TOKEN, qrIssuedAt: new Date() });
+      const repo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        save: jest.fn().mockImplementation(async (r) => r),
+      };
+      const config = {
+        get: jest.fn().mockImplementation((key: string, def?: string) => {
+          if (key === 'QR_HMAC_SECRET') return 'test-qr-secret';
+          if (key === 'APP_URL') return 'http://localhost:3000';
+          return def ?? '';
+        }),
+      };
+      const mod = await Test.createTestingModule({
+        providers: [
+          EmergencyQrService,
+          { provide: getRepositoryToken(EmergencyMedicalInfo), useValue: repo },
+          { provide: ConfigService, useValue: config },
+          { provide: EmergencyMedicalInfoService, useValue: { getLastUpdater: jest.fn().mockResolvedValue(null) } },
+        ],
+      }).compile();
+      const svc = mod.get(EmergencyQrService);
+
+      const payload = await (svc as any).buildPayload(oldRecord);
+      await expect(svc.verify(JSON.stringify(payload))).rejects.toThrow(NotFoundException);
+    });
+
+    it('returns current database medical data instead of stale embedded payload data', async () => {
+      const record = makeRecord({ qrOptIn: true, qrToken: MOCK_TOKEN, qrIssuedAt: new Date() });
+      const repo = {
+        findOne: jest.fn().mockResolvedValue(record),
+        save: jest.fn().mockImplementation(async (r) => r),
+      };
+      const config = {
+        get: jest.fn().mockImplementation((key: string, def?: string) => {
+          if (key === 'QR_HMAC_SECRET') return 'test-qr-secret';
+          if (key === 'APP_URL') return 'http://localhost:3000';
+          return def ?? '';
+        }),
+      };
+      const mod = await Test.createTestingModule({
+        providers: [
+          EmergencyQrService,
+          { provide: getRepositoryToken(EmergencyMedicalInfo), useValue: repo },
+          { provide: ConfigService, useValue: config },
+          { provide: EmergencyMedicalInfoService, useValue: { getLastUpdater: jest.fn().mockResolvedValue(null) } },
+        ],
+      }).compile();
+      const svc = mod.get(EmergencyQrService);
+
+      const payload = await (svc as any).buildPayload(record);
+      record.allergies = ['penicillin', 'latex'];
+      record.dnrStatus = true;
+
+      const result = await svc.verify(JSON.stringify(payload));
+      expect(result.allergies).toEqual(['penicillin', 'latex']);
+      expect(result.dnrStatus).toBe(true);
+    });
   });
 });

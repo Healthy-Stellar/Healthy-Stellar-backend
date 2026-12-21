@@ -5,6 +5,7 @@ import { SubscriptionPlan } from '../entities/subscription-plan.entity';
 import { PatientSubscription } from '../entities/patient-subscription.entity';
 import { Billing } from '../entities/billing.entity';
 import { SubscriptionStatus, SubscriptionCadence } from '../../common/enums';
+import { AuditService } from '../../audit/audit.service';
 import {
   CreateSubscriptionPlanDto,
   UpdateSubscriptionPlanDto,
@@ -46,6 +47,7 @@ export class SubscriptionService {
     private readonly subscriptionRepository: Repository<PatientSubscription>,
     @InjectRepository(Billing)
     private readonly billingRepository: Repository<Billing>,
+    private readonly auditService: AuditService,
   ) {}
 
   /**
@@ -334,7 +336,7 @@ export class SubscriptionService {
     return this.subscriptionRepository.save(subscription);
   }
 
-  private calculatePeriodEnd(start: Date, cadence: SubscriptionCadence): Date {
+  calculatePeriodEnd(start: Date, cadence: SubscriptionCadence): Date {
     const end = new Date(start);
 
     switch (cadence) {

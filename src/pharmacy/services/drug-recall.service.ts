@@ -1,13 +1,52 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Brackets } from 'typeorm';
+import { Repository } from 'typeorm';
 import { DrugRecall, RecallStatus } from '../entities/drug-recall.entity';
-import { RecallImpactReport } from '../entities/recall-impact-report.entity';
+import { RecallImpactReport, NotificationStatus } from '../entities/recall-impact-report.entity';
+import { Prescription } from '../entities/prescription.entity';
 import { PharmacyInventoryService } from './pharmacy-inventory.service';
-import { RecallNotificationService } from './recall-notification.service';
+import {
+  INACTIVE_PRESCRIPTION_STATUSES,
+  RecallNotificationService,
+  prescriberOf,
+} from './recall-notification.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { PaginatedResponseDto } from '../../common/dto/paginated-response.dto';
 import { PaginationUtil } from '../../common/utils/pagination.util';
+
+/** Who is affected by a recall, computed from active prescriptions for the recalled drug. */
+export interface RecallImpactSummary {
+  recallId: string;
+  affectedPrescriptionCount: number;
+  affectedPrescriptionIds: string[];
+  affectedPatientIds: string[];
+  affectedPrescriberIds: string[];
+  affectedPatientsCount: number;
+  affectedPrescribersCount: number;
+}
+
+type NotificationTally = Record<NotificationStatus, number>;
+
+/** Notification delivery state for a recall, aggregated from its RecallImpactReport rows. */
+export interface RecallImpact {
+  recallId: string;
+  recallNumber: string;
+  status: RecallStatus;
+  affectedPrescriptionCount: number;
+  affectedPatientsCount: number;
+  affectedPrescribersCount: number;
+  /** Per affected prescription. */
+  patientNotifications: NotificationTally;
+  /** Per affected prescription. */
+  prescriberNotifications: NotificationTally;
+}
+
+const emptyTally = (): NotificationTally => ({
+  [NotificationStatus.PENDING]: 0,
+  [NotificationStatus.SENT]: 0,
+  [NotificationStatus.FAILED]: 0,
+  [NotificationStatus.SKIPPED]: 0,
+});
 
 @Injectable()
 export class DrugRecallService {
@@ -20,10 +59,18 @@ export class DrugRecallService {
     @InjectRepository(RecallImpactReport)
     private readonly impactReportRepository: Repository<RecallImpactReport>,
 
+    @InjectRepository(Prescription)
+    private readonly prescriptionRepository: Repository<Prescription>,
+
     private readonly inventoryService: PharmacyInventoryService,
     private readonly recallNotificationService: RecallNotificationService,
   ) {}
 
+  /**
+   * Create a recall: quarantine the affected inventory lots immediately, then
+   * notify prescribers (always) and patients (when requiresPatientNotification)
+   * of active prescriptions for the drug in the background.
+   */
   async create(createDto: Partial<DrugRecall>): Promise<DrugRecall> {
     const recallNumber = `REC-${Date.now()}-${Math.random().toString(36).substr(2, 4).toUpperCase()}`;
     const recall = this.recallRepository.create({
@@ -35,14 +82,8 @@ export class DrugRecallService {
 
     const saved = await this.recallRepository.save(recall);
 
-    // Fire-and-forget: notify affected patients and prescribers asynchronously
-    if (saved.requiresPatientNotification) {
-      this.recallNotificationService.notifyAffectedParties(saved).catch((err: unknown) => {
-        this.logger.error(
-          `Recall notification failed for ${saved.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      });
-    }
+    await this.quarantineAffectedInventory(saved);
+    this.notifyInBackground(saved);
 
     return saved;
   }
@@ -75,22 +116,10 @@ export class DrugRecallService {
     const recall = await this.findOne(id);
     recall.status = RecallStatus.ONGOING;
 
-    // Mark affected inventory lots as recalled
-    const affectedInventory = await this.inventoryService.getInventoryByDrug(recall.drugId);
-    for (const inventory of affectedInventory) {
-      if (recall.affectedLotNumbers?.includes(inventory.lotNumber)) {
-        await this.inventoryService.markAsRecalled(inventory.id, recall.reason);
-      }
-    }
+    await this.quarantineAffectedInventory(recall);
 
     const saved = await this.recallRepository.save(recall);
-
-    // Trigger patient/prescriber notifications on initiation
-    this.recallNotificationService.notifyAffectedParties(saved).catch((err: unknown) => {
-      this.logger.error(
-        `Recall notification failed for ${saved.id}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    });
+    this.notifyInBackground(saved);
 
     return saved;
   }
@@ -119,57 +148,135 @@ export class DrugRecallService {
       relations: ['drug'],
       order: { initiationDate: 'DESC' },
     });
-
-    if (!report) {
-      throw new NotFoundException(`Recall impact report for recall ${recallId} not found`);
-    }
-
-    return report;
   }
 
-  async findImpactedPrescriptions(recall: DrugRecall): Promise<RemotePrescription[]> {
-    const excludedStatuses = [
-      PrescriptionStatus.DRAFT,
-      PrescriptionStatus.CANCELLED,
-      PrescriptionStatus.EXPIRED,
-      PrescriptionStatus.DENIED,
+  /**
+   * Mark the recalled drug's inventory lots as recalled. When the recall lists
+   * affected lot numbers only those lots are quarantined; a recall without lot
+   * numbers applies to every lot of the drug. Already-recalled lots are skipped.
+   *
+   * @returns the number of lots newly marked as recalled
+   */
+  async quarantineAffectedInventory(recall: DrugRecall): Promise<number> {
+    const lots = await this.inventoryService.getInventoryByDrug(recall.drugId);
+    const affectedLots = (recall.affectedLotNumbers ?? []).filter(Boolean);
+
+    let quarantined = 0;
+    for (const lot of lots) {
+      if (lot.isRecalled) continue;
+      if (affectedLots.length > 0 && !affectedLots.includes(lot.lotNumber)) continue;
+
+      await this.inventoryService.markAsRecalled(lot.id, recall.reason);
+      quarantined++;
+    }
+
+    if (quarantined > 0) {
+      this.logger.log(`Recall ${recall.id}: quarantined ${quarantined} inventory lot(s)`);
+    }
+    return quarantined;
+  }
+
+  /** Active prescriptions for the recalled drug. */
+  async findImpactedPrescriptions(recall: DrugRecall): Promise<Prescription[]> {
+    return this.prescriptionRepository
+      .createQueryBuilder('rx')
+      .where('rx.drugId = :drugId', { drugId: recall.drugId })
+      .andWhere('rx.status NOT IN (:...inactiveStatuses)', {
+        inactiveStatuses: INACTIVE_PRESCRIPTION_STATUSES,
+      })
+      .getMany();
+  }
+
+  /**
+   * Work out which prescriptions, patients and prescribers a recall affects,
+   * and record the affected patient count on the recall.
+   */
+  async computeRecallImpact(id: string): Promise<RecallImpactSummary> {
+    const recall = await this.findOne(id);
+    const prescriptions = await this.findImpactedPrescriptions(recall);
+
+    const affectedPatientIds = [...new Set(prescriptions.map((rx) => rx.patientId))];
+    const affectedPrescriberIds = [
+      ...new Set(prescriptions.map((rx) => prescriberOf(rx)).filter((p): p is string => !!p)),
     ];
 
-    if (!recall.drug) {
-      throw new NotFoundException('Recall drug details are unavailable');
+    await this.recallRepository.update(recall.id, {
+      affectedPatientsCount: affectedPatientIds.length,
+    });
+
+    return {
+      recallId: recall.id,
+      affectedPrescriptionCount: prescriptions.length,
+      affectedPrescriptionIds: prescriptions.map((rx) => rx.id),
+      affectedPatientIds,
+      affectedPrescriberIds,
+      affectedPatientsCount: affectedPatientIds.length,
+      affectedPrescribersCount: affectedPrescriberIds.length,
+    };
+  }
+
+  /**
+   * Notify the prescribers (always) and patients (when the recall requires
+   * it) of every affected prescription, recording delivery per prescription in
+   * RecallImpactReport. Safe to repeat: already-sent notifications are not resent.
+   *
+   * @returns the resulting delivery summary
+   */
+  async notifyAffectedUsers(
+    recall: DrugRecall,
+    impact?: RecallImpactSummary,
+  ): Promise<RecallImpact> {
+    const prescriptions = await this.findImpactedPrescriptions(recall);
+    if (impact && impact.affectedPrescriptionCount !== prescriptions.length) {
+      this.logger.warn(
+        `Recall ${recall.id}: affected prescriptions changed since impact was computed ` +
+          `(${impact.affectedPrescriptionCount} -> ${prescriptions.length})`,
+      );
     }
 
-    const drugName = recall.drug.name?.trim().toLowerCase();
-    const genericName = recall.drug.genericName?.trim().toLowerCase();
-    const ndcCodes = recall.affectedNdcCodes?.filter(Boolean) ?? [];
+    await this.recallNotificationService.notifyAffectedParties(recall, {
+      prescriptions,
+      notifyPatients: recall.requiresPatientNotification,
+    });
 
-    if (!drugName && !genericName && !ndcCodes.length) {
-      return [];
+    return this.getRecallImpact(recall.id);
+  }
+
+  /** Notification delivery summary for a recall. */
+  async getRecallImpact(recallId: string): Promise<RecallImpact> {
+    const recall = await this.findOne(recallId);
+    const reports = await this.impactReportRepository.find({
+      where: { recallId },
+      select: [
+        'id',
+        'patientId',
+        'prescriberId',
+        'patientNotificationStatus',
+        'prescriberNotificationStatus',
+      ],
+    });
+
+    const patientNotifications = emptyTally();
+    const prescriberNotifications = emptyTally();
+    for (const report of reports) {
+      if (report.patientNotificationStatus in patientNotifications) {
+        patientNotifications[report.patientNotificationStatus]++;
+      }
+      if (report.prescriberNotificationStatus in prescriberNotifications) {
+        prescriberNotifications[report.prescriberNotificationStatus]++;
+      }
     }
 
-    const query = this.prescriptionRepository.createQueryBuilder('prescription')
-      .where('prescription.deletedAt IS NULL')
-      .andWhere('prescription.status NOT IN (:...excludedStatuses)', { excludedStatuses });
-
-    query.andWhere(
-      new Brackets((qb) => {
-        if (ndcCodes.length) {
-          qb.orWhere('prescription.ndcCode IN (:...ndcCodes)', { ndcCodes });
-        }
-
-        if (drugName) {
-          qb.orWhere('LOWER(prescription.medicationName) = :drugName', { drugName });
-          qb.orWhere('LOWER(prescription.genericName) = :drugName', { drugName });
-        }
-
-        if (genericName) {
-          qb.orWhere('LOWER(prescription.medicationName) = :genericName', { genericName });
-          qb.orWhere('LOWER(prescription.genericName) = :genericName', { genericName });
-        }
-      }),
-    );
-
-    return query.getMany();
+    return {
+      recallId: recall.id,
+      recallNumber: recall.recallNumber,
+      status: recall.status,
+      affectedPrescriptionCount: reports.length,
+      affectedPatientsCount: new Set(reports.map((r) => r.patientId)).size,
+      affectedPrescribersCount: new Set(reports.map((r) => r.prescriberId).filter(Boolean)).size,
+      patientNotifications,
+      prescriberNotifications,
+    };
   }
 
   async addAffectedInventory(id: string, inventoryData: any[]): Promise<DrugRecall> {
@@ -200,5 +307,16 @@ export class DrugRecallService {
       where: { recallId: id },
       order: { createdAt: 'ASC' },
     });
+  }
+
+  /** Fire-and-forget notification so recall creation isn't blocked on email delivery. */
+  private notifyInBackground(recall: DrugRecall): void {
+    this.recallNotificationService
+      .notifyAffectedParties(recall, { notifyPatients: recall.requiresPatientNotification })
+      .catch((err: unknown) => {
+        this.logger.error(
+          `Recall notification failed for ${recall.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
   }
 }

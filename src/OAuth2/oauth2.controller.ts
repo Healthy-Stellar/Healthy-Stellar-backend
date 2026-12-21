@@ -51,7 +51,7 @@ export class OAuth2Controller {
 
   @Get('authorize')
   @UseGuards(JwtAuthGuard)
-  authorize(
+  async authorize(
     @Query() query: OAuth2AuthorizeQueryDto,
     @Req() req: Request,
     @Res() res: Response,
@@ -77,7 +77,7 @@ export class OAuth2Controller {
 
     const user = (req as any).user as JwtPayload;
 
-    const code = this.pkce.issueCode(
+    const code = await this.pkce.issueCode(
       query.client_id,
       query.redirect_uri,
       user.userId,
@@ -129,12 +129,17 @@ export class OAuth2Controller {
       }
     }
 
-    const entry = this.pkce.consumeCode(
-      dto.code,
-      dto.client_id,
-      dto.redirect_uri,
-      dto.code_verifier,
-    );
+    let entry: Awaited<ReturnType<PkceService['consumeCode']>>;
+    try {
+      entry = await this.pkce.consumeCode(
+        dto.code,
+        dto.client_id,
+        dto.redirect_uri,
+        dto.code_verifier,
+      );
+    } catch (err) {
+      throw new BadRequestException('invalid_grant: invalid or expired authorization code');
+    }
 
     const smartScopes = this.filterSmartScopes(entry.scope);
     return this.generateTokenResponse(entry.userId, smartScopes, entry.clientId, ctx);

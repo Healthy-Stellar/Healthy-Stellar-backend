@@ -1,6 +1,17 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import {
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
 import { FeatureFlag, RolloutStrategy } from './feature-flag.entity';
 
 export interface EvaluationContext {
@@ -10,14 +21,42 @@ export interface EvaluationContext {
   tenantId?: string;
 }
 
-export interface UpsertFeatureFlagDto {
+export class UpsertFeatureFlagDto {
+  @IsString()
+  @IsNotEmpty()
   key: string;
+
+  @IsBoolean()
   enabled: boolean;
+
+  @IsOptional()
+  @IsEnum(RolloutStrategy)
   strategy?: RolloutStrategy;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100)
   rolloutPercentage?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100)
   tenantRolloutPercentage?: number;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
   allowlist?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
   tenantAllowlist?: string[];
+
+  @IsOptional()
+  @IsString()
   description?: string;
 }
 
