@@ -6,7 +6,6 @@ import {
   ManyToOne,
   JoinColumn,
   Index,
-  ForeignKeyConstraint,
 } from 'typeorm';
 import { Record } from './record.entity';
 

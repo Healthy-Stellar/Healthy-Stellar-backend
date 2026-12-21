@@ -39,6 +39,15 @@ export class FhirController {
     private readonly bulkExportService: BulkExportService,
   ) {}
 
+  /**
+   * Resolve the tenant id from the authenticated user context.
+   * JwtPayload carries `organizationId`; `tenantId` is accepted as a
+   * fallback for callers that already populate it.
+   */
+  private resolveTenantId(req: any): string | undefined {
+    return req?.user?.tenantId ?? req?.user?.organizationId;
+  }
+
   // ── Metadata & Capability ─────────────────────────────────────────────────
 
   @Get('metadata')
@@ -65,12 +74,12 @@ export class FhirController {
     const jobId = await this.bulkExportService.initiateExport(
       req.user.userId,
       req.user.role,
+      this.resolveTenantId(req),
       query._type,
       query._since,
       query._outputFormat,
       ExportScope.PATIENT,
       undefined,
-      req.user.tenantId,
     );
 
     res
@@ -198,12 +207,12 @@ export class FhirController {
     const jobId = await this.bulkExportService.initiateExport(
       req.user.userId,
       req.user.role,
+      this.resolveTenantId(req),
       query._type,
       query._since,
       query._outputFormat,
       ExportScope.SYSTEM,
       undefined,
-      req.user.tenantId,
     );
 
     res
@@ -217,7 +226,7 @@ export class FhirController {
    * FHIR R4: GET [base]/Group/[id]/$export
    */
   @Get('Group/:groupId/$export')
-  @ApiOperation({ summary: 'Initiate group-level FHIR R4 bulk export' })
+  @ApiOperation({ summary: 'Initiate group-level bulk export' })
   @ApiResponse({ status: 202, description: 'Export job accepted' })
   async initiateGroupExport(
     @Param('groupId') groupId: string,
@@ -228,12 +237,12 @@ export class FhirController {
     const jobId = await this.bulkExportService.initiateExport(
       req.user.userId,
       req.user.role,
+      this.resolveTenantId(req),
       query._type,
       query._since,
       query._outputFormat,
       ExportScope.GROUP,
       groupId,
-      req.user.tenantId,
     );
 
     res
@@ -242,48 +251,27 @@ export class FhirController {
       .send();
   }
 
+  /**
+   * Export status — poll the status of a bulk export job.
+   * FHIR R4: GET [base]/$export-status/[id]
+   */
   @Get('$export-status/:jobId')
   @ApiOperation({ summary: 'Get bulk export job status' })
+  @ApiResponse({ status: 200, description: 'Export job status' })
+  @ApiResponse({ status: 404, description: 'Export job not found' })
   async getExportStatus(@Param('jobId') jobId: string, @Req() req: any) {
-    return this.bulkExportService.getJobStatus(
-      jobId,
-      req.user.userId,
-      req.user.role,
-      req.user.tenantId,
-    );
+    return this.bulkExportService.getJobStatus(jobId, this.resolveTenantId(req));
   }
 
+  /**
+   * Cancel an in-progress bulk export job.
+   * FHIR R4: DELETE [base]/$export-status/[id]
+   */
   @Delete('$export-status/:jobId')
   @ApiOperation({ summary: 'Cancel a bulk export job' })
-  async cancelExport(
-    @Param('jobId') jobId: string,
-    @Req() req: any,
-    @Res() res: Response,
-  ) {
-    await this.bulkExportService.cancelJob(
-      jobId,
-      req.user.userId,
-      req.user.role,
-      req.user.tenantId,
-    );
-    res.status(HttpStatus.NO_CONTENT).send();
-  }
-
-  // ── Resource Conversion ────────────────────────────────────────────────────
-
-  @Post('convert/:resourceType')
-  @ApiOperation({ summary: 'Convert internal entity to FHIR resource' })
-  @ApiResponse({ status: 200, description: 'Conversion successful' })
-  @ApiResponse({ status: 400, description: 'Mapping validation failed' })
-  convertToFhir(@Param('resourceType') resourceType: string, @Body() entity: any) {
-    return this.fhirService.convertToFhir(resourceType, entity);
-  }
-
-  @Post('import')
-  @ApiOperation({ summary: 'Import FHIR resource to internal entity' })
-  @ApiResponse({ status: 200, description: 'Import successful' })
-  @ApiResponse({ status: 400, description: 'Validation failed' })
-  importFromFhir(@Body() resource: any) {
-    return this.fhirService.convertFromFhir(resource);
+  @ApiResponse({ status: 202, description: 'Export job cancellation accepted' })
+  @ApiResponse({ status: 404, description: 'Export job not found' })
+  async cancelExport(@Param('jobId') jobId: string, @Req() req: any) {
+    return this.bulkExportService.cancelJob(jobId, this.resolveTenantId(req));
   }
 }

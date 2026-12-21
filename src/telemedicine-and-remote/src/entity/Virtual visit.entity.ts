@@ -1,26 +1,48 @@
-@Column({ type: 'jsonb', nullable: true })
-  technicalIssues: {
-    audioIssues?: boolean;
-    videoIssues?: boolean;
-    connectionIssues?: boolean;
-    description?: string;
-  };
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  ManyToOne,
+  JoinColumn,
+} from 'typeorm';
 
-  @Column({ type: 'boolean', default: false })
-  requiresFollowUp: boolean;
+@Entity('virtual_visits')
+export class VirtualVisit {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'uuid' })
+  patientId: string;
+
+  @Column({ type: 'uuid' })
+  providerId: string;
+
+  @Column({ type: 'timestamp' })
+  scheduledAt: Date;
 
   @Column({ type: 'timestamp', nullable: true })
-  followUpDate: Date;
+  startedAt: Date | null;
 
-  @Column({ type: 'jsonb', nullable: true })
-  encryptedData: any; // For PHI encryption
+  @Column({ type: 'timestamp', nullable: true })
+  endedAt: Date | null;
+
+  @Column({ type: 'varchar', length: 32, default: 'scheduled' })
+  status: string;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  reason: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  notes: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  meetingUrl: string | null;
 
   @CreateDateColumn()
   createdAt: Date;
 
   @UpdateDateColumn()
   updatedAt: Date;
-
-  @Column({ type: 'timestamp', nullable: true })
-  deletedAt: Date;
 }

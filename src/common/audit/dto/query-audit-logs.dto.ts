@@ -1,5 +1,4 @@
-import { IsString, IsOptional, IsDateString, IsEnum } from 'class-validator';
-import { IsString, IsOptional, IsDateString, IsUUID } from 'class-validator';
+import { IsString, IsOptional, IsDateString, IsEnum, IsUUID } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { PaginationDto } from '../../dto/pagination.dto';
 
@@ -28,8 +27,9 @@ export class QueryAuditLogsDto extends PaginationDto {
   @IsOptional()
   actorId?: string;
 
-  @ApiPropertyOptional({ description: 'Filter by action type' })
-  @ApiPropertyOptional({ description: 'Filter by action type (e.g. PHI_READ, PHI_WRITE, PHI_DELETE, GRANT_CHANGE)' })
+  @ApiPropertyOptional({
+    description: 'Filter by action type (e.g. PHI_READ, PHI_WRITE, PHI_DELETE, GRANT_CHANGE)',
+  })
   @IsString()
   @IsOptional()
   action?: string;
@@ -42,12 +42,6 @@ export class QueryAuditLogsDto extends PaginationDto {
   @IsOptional()
   actionType?: PhiAuditAction;
 
-  @ApiPropertyOptional({ description: "Filter by patient's resource ID" })
-  @IsString()
-  @IsOptional()
-  patientId?: string;
-
-  @ApiPropertyOptional({ description: 'Start date (ISO 8601)' })
   @ApiPropertyOptional({ description: 'Start date (ISO 8601)', example: '2024-01-01T00:00:00Z' })
   @IsDateString()
   @IsOptional()

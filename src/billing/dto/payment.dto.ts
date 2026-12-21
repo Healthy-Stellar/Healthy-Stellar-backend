@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsArray,
   IsDateString,
+  IsIn,
   MaxLength,
   IsBoolean,
   ValidateNested,
@@ -12,6 +13,7 @@ import {
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PaymentMethod, PaymentStatus } from '../../common/enums';
+import { SUPPORTED_CURRENCIES } from '../../common/constants/currency.constants';
 
 class PaymentAllocationDto {
   @ApiProperty()
@@ -99,6 +101,14 @@ export class CreatePaymentDto {
   @ApiProperty({ example: 150.0 })
   @IsNumber()
   amount: number;
+
+  @ApiPropertyOptional({
+    enum: SUPPORTED_CURRENCIES,
+    description: 'Must match the billing currency when provided. Defaults to the billing currency.',
+  })
+  @IsOptional()
+  @IsIn(SUPPORTED_CURRENCIES)
+  currency?: string;
 
   @ApiProperty()
   @IsDateString()

@@ -134,7 +134,26 @@ export class EmergencyQrService {
         throw new UnauthorizedException('QR signature invalid');
       }
 
-      return { patientId: payload.patientId!, ...payload.data, metadata: payload.metadata };
+      const issuedAtMs = payload.issuedAt ? Date.parse(payload.issuedAt) : Number.NaN;
+      if (Number.isNaN(issuedAtMs) || Date.now() - issuedAtMs >= QR_ROTATION_MS) {
+        throw new BadRequestException(
+          'QR code has expired (30-day rotation). Please generate a new one.',
+        );
+      }
+
+      const record = await this.repo.findOne({ where: { qrToken: payload.token } });
+      if (!record || !record.qrOptIn || (payload.patientId && record.patientId !== payload.patientId)) {
+        throw new NotFoundException('QR code not found or patient has opted out');
+      }
+
+      this.enforceRotation(record);
+
+      const currentPayload = await this.buildPayload(record);
+      return {
+        patientId: record.patientId,
+        ...currentPayload.data,
+        metadata: currentPayload.metadata,
+      };
     }
 
     const record = await this.repo.findOne({ where: { qrToken: input } });

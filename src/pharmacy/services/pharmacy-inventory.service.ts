@@ -69,11 +69,11 @@ export class PharmacyInventoryService {
     return this.entityManager.transaction(async (transactionalEntityManager) => {
       // Get earliest expiring available inventory with pessimistic write lock
       const inventories = await transactionalEntityManager
-        .createQueryBuilder(PharmacyInventory, "inventory")
-        .where("inventory.drugId = :drugId", { drugId })
-        .andWhere("inventory.status = :status", { status: "available" })
-        .orderBy("inventory.expirationDate", "ASC")
-        .setLock("pessimistic_write")
+        .createQueryBuilder(PharmacyInventory, 'inventory')
+        .where('inventory.drugId = :drugId', { drugId })
+        .andWhere('inventory.status = :status', { status: 'available' })
+        .orderBy('inventory.expirationDate', 'ASC')
+        .setLock('pessimistic_write')
         .getMany();
 
       let remainingQuantity = quantity;
@@ -87,24 +87,36 @@ export class PharmacyInventoryService {
 
         // Auto-update status based on quantity
         if (inventory.quantity <= 0) {
-          inventory.status = "out-of-stock";
+          inventory.status = 'out-of-stock';
         } else if (inventory.quantity <= inventory.reorderLevel) {
-          inventory.status = "low-stock";
+          inventory.status = 'low-stock';
         } else {
-          inventory.status = "available";
+          inventory.status = 'available';
         }
+
+        await transactionalEntityManager.save(inventory);
+      }
+
+      // Throwing inside the transaction rolls back every deduction above.
+      if (remainingQuantity > 0) {
+        throw new BadRequestException(
+          `Insufficient inventory for drug ${drugId}. Short by ${remainingQuantity} units.`,
+        );
+      }
+    });
+  }
 
   async deductInventoryItem(inventoryId: string, quantity: number): Promise<PharmacyInventory> {
     if (quantity <= 0) {
-      throw new BadRequestException("Quantity must be greater than zero.");
+      throw new BadRequestException('Quantity must be greater than zero.');
     }
 
     return this.entityManager.transaction(async (transactionalEntityManager) => {
       // Lock the inventory row for update
       const inventory = await transactionalEntityManager
-        .createQueryBuilder(PharmacyInventory, "inventory")
-        .where("inventory.id = :id", { id: inventoryId })
-        .setLock("pessimistic_write")
+        .createQueryBuilder(PharmacyInventory, 'inventory')
+        .where('inventory.id = :id', { id: inventoryId })
+        .setLock('pessimistic_write')
         .getOne();
 
       if (!inventory) {
@@ -121,32 +133,15 @@ export class PharmacyInventoryService {
 
       // Auto-update status based on quantity
       if (inventory.quantity <= 0) {
-        inventory.status = "out-of-stock";
+        inventory.status = 'out-of-stock';
       } else if (inventory.quantity <= inventory.reorderLevel) {
-        inventory.status = "low-stock";
+        inventory.status = 'low-stock';
       } else {
-        inventory.status = "available";
+        inventory.status = 'available';
       }
 
       return transactionalEntityManager.save(inventory);
     });
-  }
-
-  async deductInventoryItem(inventoryId: string, quantity: number): Promise<PharmacyInventory> {
-    const inventory = await this.getInventoryItem(inventoryId);
-
-    if (quantity <= 0) {
-      throw new BadRequestException('Quantity must be greater than zero.');
-    }
-
-    if (inventory.quantity < quantity) {
-      throw new BadRequestException(
-        `Insufficient inventory for item ${inventoryId}. Available ${inventory.quantity}, requested ${quantity}.`,
-      );
-    }
-
-    inventory.quantity -= quantity;
-    return this.updateInventory(inventory.id, { quantity: inventory.quantity });
   }
 
   async getLowStockItems(): Promise<PharmacyInventory[]> {
@@ -227,7 +222,7 @@ export class PharmacyInventoryService {
 
     return {
       drugId,
-      drugName: inventories[0].drug?.brandName,
+      drugName: inventories[0].drug?.name,
       totalQuantity,
       totalValue,
       averageUnitCost,
@@ -248,7 +243,8 @@ export class PharmacyInventoryService {
     }
 
     inventory.isRecalled = true;
-    inventory.recallReason = recallReason;
+    // recall_reason is varchar(100); recall reasons are free text and can be longer.
+    inventory.recallReason = recallReason?.slice(0, 100) ?? null;
     inventory.recallDate = new Date();
     inventory.status = 'recalled';
 

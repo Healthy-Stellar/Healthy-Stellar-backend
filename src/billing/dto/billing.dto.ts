@@ -4,12 +4,14 @@ import {
   IsNumber,
   IsArray,
   IsDateString,
+  IsIn,
   MaxLength,
   ValidateNested,
   IsBoolean,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { SUPPORTED_CURRENCIES } from '../../common/constants/currency.constants';
 
 class DiagnosisCodeDto {
   @ApiProperty({ example: 'J06.9' })
@@ -138,6 +140,11 @@ export class CreateBillingDto {
   @IsString()
   @MaxLength(10)
   placeOfService?: string;
+
+  @ApiPropertyOptional({ enum: SUPPORTED_CURRENCIES, default: 'USD' })
+  @IsOptional()
+  @IsIn(SUPPORTED_CURRENCIES)
+  currency?: string;
 
   @ApiProperty({ type: [DiagnosisCodeDto] })
   @IsArray()

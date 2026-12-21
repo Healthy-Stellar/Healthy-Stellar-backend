@@ -458,6 +458,84 @@ export class SurgicalOutcome {
   updatedAt: Date;
 }
 
+// ==================== WHO SURGICAL SAFETY CHECKLIST ====================
+
+/**
+ * The three pauses of the WHO Surgical Safety Checklist. Each surgical case
+ * has at most one checklist per phase.
+ */
+export enum SurgicalChecklistPhase {
+  /** Before induction of anaesthesia. */
+  SIGN_IN = 'SIGN_IN',
+  /** Before skin incision. */
+  TIME_OUT = 'TIME_OUT',
+  /** Before the patient leaves the operating room. */
+  SIGN_OUT = 'SIGN_OUT',
+}
+
+/** Checklist phases in the order they are performed. */
+export const SURGICAL_CHECKLIST_PHASE_ORDER: readonly SurgicalChecklistPhase[] = [
+  SurgicalChecklistPhase.SIGN_IN,
+  SurgicalChecklistPhase.TIME_OUT,
+  SurgicalChecklistPhase.SIGN_OUT,
+];
+
+/** Phases that must be complete before incision, i.e. before startSurgery. */
+export const PRE_INCISION_CHECKLIST_PHASES: readonly SurgicalChecklistPhase[] = [
+  SurgicalChecklistPhase.SIGN_IN,
+  SurgicalChecklistPhase.TIME_OUT,
+];
+
+/** One line item of a checklist phase, stored in SurgicalChecklist.items (jsonb). */
+export interface SurgicalChecklistItem {
+  id: string;
+  label: string;
+  description?: string;
+  completed: boolean;
+  completedBy?: string;
+  completedAt?: Date;
+}
+
+@Entity('surgical_checklists')
+@Index('IDX_surgical_checklists_case_phase', ['surgicalCaseId', 'phase'], { unique: true })
+export class SurgicalChecklist {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column('uuid')
+  surgicalCaseId: string;
+
+  @ManyToOne(() => SurgicalCase, (surgicalCase) => surgicalCase.checklists, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'surgicalCaseId' })
+  surgicalCase: SurgicalCase;
+
+  @Column({ type: 'varchar', length: 16 })
+  phase: SurgicalChecklistPhase;
+
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  items: SurgicalChecklistItem[];
+
+  @Column({ default: false })
+  isComplete: boolean;
+
+  /** Who completed the last outstanding item of this phase. */
+  @Column({ type: 'varchar', nullable: true })
+  completedBy: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  completedAt: Date | null;
+
+  @Index('IDX_surgical_checklists_tenantId')
+  @Column({ type: 'varchar', nullable: true })
+  tenantId: string | null;
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}
+
 export {
   SurgicalInstrument,
   InstrumentSet,

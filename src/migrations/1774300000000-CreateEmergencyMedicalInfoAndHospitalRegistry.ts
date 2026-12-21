@@ -70,9 +70,29 @@ export class CreateEmergencyMedicalInfoAndHospitalRegistry1774300000000
       CREATE UNIQUE INDEX "UQ_hospital_registry_licenseNumber"
         ON "hospital_registry" ("licenseNumber")
     `);
+
+    await queryRunner.query(`
+      ALTER TABLE "hospital_registry"
+        ADD COLUMN "tenantId" UUID
+    `);
+
+    await queryRunner.query(`
+      CREATE INDEX "IDX_hospital_registry_tenantId"
+        ON "hospital_registry" ("tenantId")
+    `);
+
+    await queryRunner.query(`
+      UPDATE "hospital_registry" hr
+      SET "tenantId" = t."id"
+      FROM "tenants" t
+      WHERE hr."tenantId" IS NULL
+        AND LOWER(t."name") = LOWER(hr."name")
+    `);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_hospital_registry_tenantId"`);
+    await queryRunner.query(`ALTER TABLE "hospital_registry" DROP COLUMN IF EXISTS "tenantId"`);
     await queryRunner.query(`DROP TABLE "hospital_registry"`);
     await queryRunner.query(`DROP TYPE "hospital_status_enum"`);
     await queryRunner.query(`DROP TYPE "hospital_type_enum"`);

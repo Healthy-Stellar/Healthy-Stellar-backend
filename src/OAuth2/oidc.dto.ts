@@ -77,6 +77,27 @@ export class OidcExchangeCodeDto {
   code: string;
 }
 
+/**
+ * Alias of {@link OidcExchangeCodeDto} kept for callers that import
+ * `OidcExchangeDto` (e.g. `OidcController`).
+ */
+export class OidcExchangeDto extends OidcExchangeCodeDto {}
+
+/**
+ * Query/body accepted when initiating the OIDC login redirect
+ * (`GET /auth/oidc/:provider`). Mirrors {@link OidcInitiateQueryDto}.
+ */
+export class OidcLoginDto {
+  /**
+   * Where to redirect after successful auth. Only relative paths or origins
+   * from the configured frontend allowlist are accepted (see
+   * `isSafeRedirectTarget`).
+   */
+  @IsOptional()
+  @IsString()
+  redirectTo?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Redirect validation
 // ---------------------------------------------------------------------------
@@ -153,6 +174,8 @@ export interface OidcAuthResponse {
   user: {
     id: string;
     email: string | null;
+    stellarPublicKey: string | null;
+    /** @deprecated use `stellarPublicKey` */
     stellarAddress: string | null;
     oidcProvider: string;
     isNewUser: boolean;
