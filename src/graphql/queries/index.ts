@@ -243,24 +243,6 @@ export const UPDATE_PROFILE = `
   }
 `;
 
-export const REGISTER_DEVICE = `
-  mutation RegisterDevice($input: RegisterDeviceInput!) {
-    registerDevice(input: $input) {
-      ... on RegisterDeviceSuccess {
-        deviceId
-        registered
-      }
-      ... on ValidationError {
-        message
-        fieldErrors
-      }
-      ... on UnauthorizedError {
-        message
-      }
-    }
-  }
-`;
-
 export const SUBMIT_GDPR_REQUEST = `
   mutation SubmitGdprRequest($type: GdprRequestType!) {
     submitGdprRequest(type: $type) {
@@ -314,7 +296,6 @@ export const ALL_OPERATIONS = [
   GRANT_ACCESS,
   REVOKE_ACCESS,
   UPDATE_PROFILE,
-  REGISTER_DEVICE,
   SUBMIT_GDPR_REQUEST,
   PATIENT,
   PATIENTS,

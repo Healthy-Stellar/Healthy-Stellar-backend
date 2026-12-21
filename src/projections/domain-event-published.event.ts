@@ -1,5 +1,5 @@
 import { IEvent } from '@nestjs/cqrs';
-import { DomainEvent } from '../../event-store/domain-events';
+import { DomainEvent } from '../event-store/domain-events';
 
 /**
  * Wraps a persisted DomainEvent so it can be dispatched on the NestJS EventBus.

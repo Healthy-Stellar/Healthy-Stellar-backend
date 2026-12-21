@@ -11,10 +11,12 @@ import { GraphQLError } from 'graphql';
 
 import { Patient } from '../patients/entities/patient.entity';
 import { Record } from '../records/entities/record.entity';
+import { MedicalRecord } from '../medical-records/entities/medical-record.entity';
 import { AccessGrant } from '../access-control/entities/access-grant.entity';
 import { User } from '../auth/entities/user.entity';
 
 import { RecordsModule } from '../records/records.module';
+import { MedicalRecordsModule } from '../medical-records/medical-records.module';
 import { AccessControlModule } from '../access-control/access-control.module';
 import { UsersModule } from '../users/users.module';
 import { PatientModule } from '../patients/patients.module';
@@ -23,13 +25,7 @@ import { GqlAuthGuard, GqlRolesGuard } from './guards/gql-auth.guard';
 import { DataLoaderService } from './dataloaders/dataloader.service';
 import { UserDataLoader } from './dataloaders/user.dataloader';
 import { RecordDataLoader } from './dataloaders/record.dataloader';
-import { MedicalRecordResolver } from './resolvers/medical-record.resolver';
 import { PatientResolver } from './resolvers/patient.resolver';
-import { RecordsResolver } from './resolvers/records.resolver';
-import { AccessGrantsResolver } from './resolvers/access-grants.resolver';
-import { UsersResolver } from './resolvers/users.resolver';
-import { AuditLogsResolver } from './resolvers/audit-logs.resolver';
-import { TenantsResolver } from './resolvers/tenants.resolver';
 import { RealtimeEventsResolver } from './resolvers/realtime-events.resolver';
 import {
   QueryResolver,
@@ -55,7 +51,6 @@ import { ApqPlugin } from './plugins/apq.plugin';
 import { ApqService } from './services/apq.service';
 import { IdempotencyEntity } from './entities/idempotency.entity';
 import { GdprModule } from '../gdpr/gdpr.module';
-import { DevicesModule } from '../devices/devices.module';
 
 function extractWsToken(connectionParams: any): string | null {
   if (!connectionParams) {
@@ -73,8 +68,9 @@ function extractWsToken(connectionParams: any): string | null {
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Patient, Record, AccessGrant, User, IdempotencyEntity]),
+    TypeOrmModule.forFeature([Patient, Record, MedicalRecord, AccessGrant, User, IdempotencyEntity]),
     RecordsModule,
+    MedicalRecordsModule,
     AccessControlModule,
     UsersModule,
     PatientModule,
@@ -244,7 +240,6 @@ function extractWsToken(connectionParams: any): string | null {
       },
     }),
     GdprModule,
-    DevicesModule,
   ],
   providers: [
     GqlAuthGuard,
@@ -252,13 +247,7 @@ function extractWsToken(connectionParams: any): string | null {
     DataLoaderService,
     UserDataLoader,
     RecordDataLoader,
-    MedicalRecordResolver,
     PatientResolver,
-    RecordsResolver,
-    AccessGrantsResolver,
-    UsersResolver,
-    AuditLogsResolver,
-    TenantsResolver,
     RealtimeEventsResolver,
     QueryResolver,
     MedicalRecordFieldResolver,

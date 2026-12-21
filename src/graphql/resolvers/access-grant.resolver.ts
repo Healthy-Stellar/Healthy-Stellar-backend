@@ -7,6 +7,7 @@ import { Provider } from '../types/provider.type';
 import { GqlAuthGuard, CurrentUser } from '../guards/gql-auth.guard';
 import { DataloaderService } from '../dataloader.service';
 import { AccessControlService } from '../../access-control/services/access-control.service';
+import { AccessLevel } from '../../access-control/entities/access-grant.entity';
 import DataLoader from 'dataloader';
 
 @InputType()
@@ -17,6 +18,9 @@ export class GrantAccessInput {
   @Field()
   providerId: string;
 
+  @Field()
+  recordId: string;
+
   @Field({ nullable: true })
   expiresAt?: Date;
 }
@@ -24,10 +28,7 @@ export class GrantAccessInput {
 @InputType()
 export class RevokeAccessInput {
   @Field()
-  patientId: string;
-
-  @Field()
-  providerId: string;
+  grantId: string;
 }
 
 @Resolver(() => AccessGrant)
@@ -45,18 +46,20 @@ export class AccessGrantResolver {
   ): Promise<AccessGrant> {
     const grant = await this.accessControlService.grantAccess(input.patientId, {
       granteeId: input.providerId,
-      recordIds: [],
-      accessLevel: 'READ' as any,
+      recordIds: [input.recordId],
+      accessLevel: AccessLevel.READ,
       expiresAt: input.expiresAt?.toISOString(),
     });
     return {
       id: grant.id,
       patientId: grant.patientId,
       providerId: grant.granteeId,
-      isActive: grant.status === 'ACTIVE',
+      recordId: grant.recordIds[0] ?? '',
+      status: grant.status as any,
       expiresAt: grant.expiresAt,
-      grantedAt: grant.createdAt,
-    };
+      createdAt: grant.createdAt,
+      updatedAt: grant.updatedAt,
+    } as AccessGrant;
   }
 
   @Mutation(() => AccessGrant)
@@ -65,16 +68,19 @@ export class AccessGrantResolver {
     @CurrentUser() user: { sub: string },
   ): Promise<AccessGrant> {
     const grant = await this.accessControlService.revokeAccess(
-      input.providerId,
-      input.patientId,
+      input.grantId,
+      user.sub,
     );
     return {
       id: grant.id,
       patientId: grant.patientId,
       providerId: grant.granteeId,
-      isActive: false,
-      grantedAt: grant.createdAt,
-    };
+      recordId: grant.recordIds[0] ?? '',
+      status: grant.status as any,
+      expiresAt: grant.expiresAt,
+      createdAt: grant.createdAt,
+      updatedAt: grant.updatedAt,
+    } as AccessGrant;
   }
 
   @ResolveField(() => Patient, { nullable: true })

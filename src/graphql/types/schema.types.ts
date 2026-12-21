@@ -1,12 +1,5 @@
-import { Field, ID, ObjectType, registerEnumType } from '@nestjs/graphql';
-
-export enum GqlUserRole {
-  ADMIN = 'admin',
-  PHYSICIAN = 'physician',
-  NURSE = 'nurse',
-  PATIENT = 'patient',
-}
-registerEnumType(GqlUserRole, { name: 'UserRole' });
+import { Field, ID, ObjectType } from '@nestjs/graphql';
+import { UserRole } from '../enums';
 
 @ObjectType()
 export class PatientType {
@@ -25,7 +18,7 @@ export class ProviderType {
   @Field() email: string;
   @Field() firstName: string;
   @Field() lastName: string;
-  @Field(() => GqlUserRole) role: GqlUserRole;
+  @Field(() => UserRole) role: UserRole;
   @Field({ nullable: true }) specialization?: string;
   @Field({ nullable: true }) department?: string;
   @Field() createdAt: Date;
