@@ -16,9 +16,10 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { MedicalRecordsService } from '../services/medical-records.service';
-import { ConsentService } from '../services/consent.service';
+import { ConsentService, ConsentType } from '../services/consent.service';
+import { AccessControlService } from '../services/access-control.service';
 import { CreateMedicalRecordDto } from '../dto/create-medical-record.dto';
-import { UpdateMedicalRecordDto } from '../dto/update-medical-record1.dto';
+import { UpdateMedicalRecordDto } from '../dto/update-medical-record.dto';
 import { SearchMedicalRecordsDto } from '../dto/search-medical-records.dto';
 import { FullTextSearchDto } from '../dto/full-text-search.dto';
 import { AuditInterceptor } from '../../common/audit/audit.interceptor';
@@ -38,6 +39,7 @@ export class MedicalRecordsController {
   constructor(
     private readonly medicalRecordsService: MedicalRecordsService,
     private readonly consentService: ConsentService,
+    private readonly accessControlService: AccessControlService,
   ) {}
 
   @Post()
@@ -145,10 +147,16 @@ export class MedicalRecordsController {
       return;
     }
 
-    // Reuse the existing consent model: an active consent or access grant
-    // for this specific record authorizes the read.
-    const consent = await this.consentService.checkConsent(patientId, userId, recordId, tenantId);
-    if (consent?.hasConsent) {
+    // Reuse the existing consent model: an active consent for this specific
+    // record authorizes the read.
+    const hasConsent = await this.consentService.checkConsent(recordId, userId, ConsentType.VIEW);
+    if (hasConsent) {
+      return;
+    }
+
+    // Fall back to an active access grant for the record.
+    const hasGrant = await this.accessControlService.canAccessRecord(recordId, userId, tenantId);
+    if (hasGrant) {
       return;
     }
 
@@ -212,14 +220,14 @@ export class MedicalRecordsController {
   @Delete(':id')
   @AuditLog('DELETE', 'MedicalRecord')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete a medical record (soft delete)' })
+  @ApiOperation({ summary: 'Delete a medical record' })
   @ApiResponse({ status: 204, description: 'Medical record deleted successfully' })
-  async delete(
+  async remove(
     @Param('id') id: string,
     @CurrentUser() user: any,
-    @CurrentTenant('tenantId') tenantId: string,
+    @CurrentTenant('tenantId') tenantId?: string,
   ) {
     const userId = user?.id || '00000000-0000-0000-0000-000000000000';
-    await this.medicalRecordsService.delete(id, userId, user?.email, tenantId);
+    return this.medicalRecordsService.remove(id, userId, user?.email, tenantId);
   }
 }
