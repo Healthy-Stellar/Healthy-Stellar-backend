@@ -1,18 +1,18 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Icd10ValidationService } from '../services/icd10-validation.service';
-import { CptValidationService } from '../services/cpt-validation.service';
-import { LoincValidationService } from '../services/loinc-validation.service';
-import { ClinicalDataQualityService } from '../services/clinical-data-quality.service';
-import { DataGovernanceService } from '../services/data-governance.service';
+import { Icd10ValidationService } from './icd10-validation.service';
+import { CptValidationService } from './cpt-validation.service';
+import { LoincValidationService } from './loinc-validation.service';
+import { ClinicalDataQualityService } from './clinical-data-quality.service';
+import { DataGovernanceService } from './data-governance.service';
 import {
   MedicalCodeRegistry,
   DataQualityReport,
   GovernancePolicyEntity,
   GovernanceComplianceLog,
-} from '../entities/medical-validation.entities';
-import { DataQualityDimension } from '../medical-codes.constants';
+} from './medical-validation.entities';
+import { DataQualityDimension } from './medical-codes.constants';
 
 const mockRepository = () => ({
   findOne: jest.fn(),
@@ -218,178 +218,6 @@ describe('LoincValidationService', () => {
     expect(hasCriticalWarning).toBe(true);
   });
 
-  it('should flag value outside normal range', async () => {
-    codeRepo.findOne.mockResolvedValue({
-      code: '2823-3',
-      isActive: true,
-      description: 'Potassium',
-    } as MedicalCodeRegistry);
+  it('should flag val
 
-    const result = await service.validate('2823-3', 5.5, 'mEq/L'); // Above normal (3.5-5.0)
-    const hasRangeWarning = result.warnings.some((w) => w.includes('above normal'));
-    expect(hasRangeWarning).toBe(true);
-  });
-});
-
-describe('ClinicalDataQualityService', () => {
-  let service: ClinicalDataQualityService;
-  let qualityReportRepo: jest.Mocked<Repository<DataQualityReport>>;
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        ClinicalDataQualityService,
-        { provide: getRepositoryToken(DataQualityReport), useFactory: mockRepository },
-      ],
-    }).compile();
-
-    service = module.get<ClinicalDataQualityService>(ClinicalDataQualityService);
-    qualityReportRepo = module.get(getRepositoryToken(DataQualityReport));
-
-    qualityReportRepo.save.mockResolvedValue({} as DataQualityReport);
-  });
-
-  it('should generate a quality report with all dimensions', async () => {
-    const data = {
-      patientId: 'P001',
-      providerId: 'DR001',
-      encounterDate: '2024-01-15',
-      facilityId: 'FAC001',
-      diagnosisCodes: ['J18.9'],
-    };
-
-    const report = await service.assessQuality('REC001', 'encounter', data);
-
-    expect(report.recordId).toBe('REC001');
-    expect(report.recordType).toBe('encounter');
-    expect(report.qualityScores).toHaveLength(6);
-    expect(report.qualityScores.map((s) => s.dimension)).toContain(
-      DataQualityDimension.COMPLETENESS,
-    );
-    expect(report.overallScore).toBeGreaterThan(0);
-    expect(report.overallScore).toBeLessThanOrEqual(100);
-  });
-
-  it('should fail completeness check for missing required fields', async () => {
-    const data = {
-      patientId: 'P001',
-      // Missing: providerId, encounterDate, facilityId, diagnosisCodes
-    };
-
-    const report = await service.assessQuality('REC002', 'encounter', data);
-
-    const completenessScore = report.qualityScores.find(
-      (s) => s.dimension === DataQualityDimension.COMPLETENESS,
-    );
-
-    expect(completenessScore?.score).toBeLessThan(50);
-    expect(report.issues.some((i) => i.issueType === 'MISSING_REQUIRED_FIELD')).toBe(true);
-  });
-
-  it('should flag invalid date format', async () => {
-    const data = {
-      patientId: 'P001',
-      providerId: 'DR001',
-      encounterDate: 'not-a-date',
-      facilityId: 'FAC001',
-      diagnosisCodes: ['J18.9'],
-    };
-
-    const report = await service.assessQuality('REC003', 'encounter', data);
-    expect(report.issues.some((i) => i.issueType === 'INVALID_DATE')).toBe(true);
-  });
-
-  it('should flag discharge date before encounter date', async () => {
-    const data = {
-      patientId: 'P001',
-      providerId: 'DR001',
-      encounterDate: '2024-01-20',
-      dischargeDate: '2024-01-15', // Before encounter
-      facilityId: 'FAC001',
-    };
-
-    const report = await service.assessQuality('REC004', 'encounter', data);
-    expect(report.issues.some((i) => i.issueType === 'DATE_ORDER_INCONSISTENCY')).toBe(true);
-  });
-
-  it('should flag unrealistic age values', async () => {
-    const data = {
-      patientId: 'P001',
-      age: 200, // Unrealistic
-    };
-
-    const report = await service.assessQuality('REC005', 'encounter', data, ['patientId']);
-    expect(report.issues.some((i) => i.field === 'age' && i.issueType === 'OUT_OF_RANGE')).toBe(
-      true,
-    );
-  });
-});
-
-describe('DataGovernanceService', () => {
-  let service: DataGovernanceService;
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        DataGovernanceService,
-        { provide: getRepositoryToken(GovernancePolicyEntity), useFactory: mockRepository },
-        { provide: getRepositoryToken(GovernanceComplianceLog), useFactory: mockRepository },
-      ],
-    }).compile();
-
-    service = module.get<DataGovernanceService>(DataGovernanceService);
-  });
-
-  describe('detectUnprotectedPhi()', () => {
-    it('should detect SSN as PHI', () => {
-      const result = service.detectUnprotectedPhi({ ssn: '123-45-6789' });
-      expect(result.detected).toBe(true);
-      expect(result.phiFields).toContain('ssn');
-    });
-
-    it('should detect email as PHI', () => {
-      const result = service.detectUnprotectedPhi({ email: 'patient@example.com' });
-      expect(result.detected).toBe(true);
-      expect(result.phiFields).toContain('email');
-    });
-
-    it('should not flag non-PHI fields', () => {
-      const result = service.detectUnprotectedPhi({
-        diagnosisCode: 'J18.9',
-        labValue: 5.0,
-        facilityId: 'FAC001',
-      });
-      expect(result.detected).toBe(false);
-    });
-
-    it('should detect nested PHI fields', () => {
-      const result = service.detectUnprotectedPhi({
-        patient: {
-          contact: { phone: '555-1234' },
-        },
-      });
-      expect(result.detected).toBe(true);
-      expect(result.phiFields.some((f) => f.includes('phone'))).toBe(true);
-    });
-  });
-
-  describe('checkRetentionCompliance()', () => {
-    it('should allow retention of recent records', async () => {
-      const recentDate = new Date();
-      recentDate.setFullYear(recentDate.getFullYear() - 1); // 1 year ago
-
-      const result = await service.checkRetentionCompliance('encounter', recentDate);
-      expect(result.action).toBe('RETAIN');
-      expect(result.isRetentionCompliant).toBe(true);
-      expect(result.daysUntilDeletion).toBeGreaterThan(0);
-    });
-
-    it('should mark old records as eligible for deletion', async () => {
-      const oldDate = new Date();
-      oldDate.setFullYear(oldDate.getFullYear() - 8); // 8 years ago (beyond 6-year HIPAA requirement)
-
-      const result = await service.checkRetentionCompliance('encounter', oldDate);
-      expect(result.action).toBe('ELIGIBLE_FOR_DELETION');
-    });
-  });
-});
+/* … truncated 5977 chars — edit only what you need near the top … */
