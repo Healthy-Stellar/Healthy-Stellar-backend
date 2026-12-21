@@ -141,6 +141,11 @@ export const envValidationSchema = Joi.object({
   // Queue integrity
   QUEUE_HMAC_SECRET: Joi.string().min(32).required(),
 
+  // Webhook signing secrets — optional; a missing secret disables that webhook
+  IPFS_WEBHOOK_SECRET: Joi.string().allow('').optional(),
+  STELLAR_WEBHOOK_SECRET: Joi.string().allow('').optional(),
+  INSURANCE_WEBHOOK_SECRET: Joi.string().allow('').optional(),
+
   // Rate limiting
   RATE_LIMIT_TTL: Joi.number().integer().default(60),
   RATE_LIMIT_MAX: Joi.number().integer().default(100),
