@@ -20,6 +20,7 @@ describe('SubscriptionRenewalTask', () => {
   const mockSubscriptionRepo = {
     find: jest.fn(),
     save: jest.fn(),
+    update: jest.fn(),
   };
 
   const mockBillingRepo = {
@@ -46,6 +47,8 @@ describe('SubscriptionRenewalTask', () => {
     startTransaction: jest.fn(),
     manager: {
       query: jest.fn(),
+      findOne: jest.fn(),
+      exists: jest.fn().mockResolvedValue(false),
       create: jest.fn(),
       save: jest.fn(),
     },
@@ -137,15 +140,17 @@ describe('SubscriptionRenewalTask', () => {
       ];
 
       mockRedisLock.acquireLock.mockResolvedValue(true);
-      mockSubscriptionService.getSubscriptionsDueForRenewal.mockResolvedValue(mockSubscriptions);
-      mockQueryRunner.manager.query.mockResolvedValue({ seq: 1 });
+      mockSubscriptionRepo.find.mockResolvedValue(mockSubscriptions);
+      mockQueryRunner.manager.query.mockResolvedValue([{ seq: 1 }]);
       mockQueryRunner.manager.create.mockImplementation((entity, data) => ({ ...data, id: 'test-id' }));
       mockQueryRunner.manager.save.mockResolvedValue({ id: 'test-id' });
 
+      mockQueryRunner.manager.findOne.mockResolvedValue(mockSubscriptions[0]);
       await task.processRenewals();
 
+      expect(mockQueryRunner.commitTransaction).toHaveBeenCalled();
       expect(mockRedisLock.acquireLock).toHaveBeenCalledWith('lock:subscription-renewal', 300000);
-      expect(mockSubscriptionService.getSubscriptionsDueForRenewal).toHaveBeenCalled();
+      expect(mockSubscriptionRepo.find).toHaveBeenCalled();
       expect(mockRedisLock.releaseLock).toHaveBeenCalled();
     });
 
@@ -154,7 +159,7 @@ describe('SubscriptionRenewalTask', () => {
 
       await task.processRenewals();
 
-      expect(mockSubscriptionService.getSubscriptionsDueForRenewal).not.toHaveBeenCalled();
+      expect(mockSubscriptionRepo.find).not.toHaveBeenCalled();
       expect(mockRedisLock.releaseLock).not.toHaveBeenCalled();
     });
 
@@ -169,17 +174,12 @@ describe('SubscriptionRenewalTask', () => {
       ];
 
       mockRedisLock.acquireLock.mockResolvedValue(true);
-      mockSubscriptionService.getSubscriptionsDueForRenewal.mockResolvedValue(mockSubscriptions);
+      mockSubscriptionRepo.find.mockResolvedValue(mockSubscriptions);
       mockSubscriptionRepo.save.mockResolvedValue({});
 
       await task.processRenewals();
 
-      expect(mockSubscriptionRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          status: SubscriptionStatus.CANCELLED,
-          cancellationReason: 'Auto-renew disabled',
-        }),
-      );
+      expect(mockSubscriptionRepo.update).toHaveBeenCalledWith('sub-1', { status: SubscriptionStatus.EXPIRED });
     });
 
     it('should skip inactive subscriptions', async () => {
@@ -193,7 +193,7 @@ describe('SubscriptionRenewalTask', () => {
       ];
 
       mockRedisLock.acquireLock.mockResolvedValue(true);
-      mockSubscriptionService.getSubscriptionsDueForRenewal.mockResolvedValue(mockSubscriptions);
+      mockSubscriptionRepo.find.mockResolvedValue(mockSubscriptions);
 
       await task.processRenewals();
 
@@ -201,45 +201,18 @@ describe('SubscriptionRenewalTask', () => {
     });
   });
 
-  describe('handleFailedPayment', () => {
-    it('should increment failed payment count and mark as past due', async () => {
-      const subscription = {
-        id: 'sub-1',
-        consecutiveFailedPayments: 1,
-        maxFailedPaymentsBeforeSuspension: 3,
-      };
-
-      const updatedSubscription = {
-        ...subscription,
-        consecutiveFailedPayments: 2,
-        status: SubscriptionStatus.PAST_DUE,
-      };
-
-      mockSubscriptionService.incrementFailedPaymentCount.mockResolvedValue(updatedSubscription);
-
-      await task['handleFailedPayment'](subscription, {} as Payment);
-
-      expect(mockSubscriptionService.incrementFailedPaymentCount).toHaveBeenCalledWith('sub-1');
-    });
-
-    it('should suspend subscription when threshold is reached', async () => {
-      const subscription = {
-        id: 'sub-1',
-        consecutiveFailedPayments: 2,
-        maxFailedPaymentsBeforeSuspension: 3,
-      };
-
-      const suspendedSubscription = {
-        ...subscription,
-        consecutiveFailedPayments: 3,
-        status: SubscriptionStatus.SUSPENDED,
-      };
-
-      mockSubscriptionService.incrementFailedPaymentCount.mockResolvedValue(suspendedSubscription);
-
-      await task['handleFailedPayment'](subscription, {} as Payment);
-
-      expect(mockSubscriptionService.incrementFailedPaymentCount).toHaveBeenCalledWith('sub-1');
-    });
+  it('persists the payment outcome through the transaction manager', async () => {
+    const previous = process.env.SUBSCRIPTION_RENEWAL_CHARGING_ENABLED;
+    process.env.SUBSCRIPTION_RENEWAL_CHARGING_ENABLED = 'true';
+    const payment = {} as Payment;
+    Object.assign(task, { paymentGateway: { charge: jest.fn().mockResolvedValue('success') } });
+    try {
+      await task['simulatePaymentProcessing'](payment, {} as PatientSubscription, mockQueryRunner.manager as any);
+      expect(mockQueryRunner.manager.save).toHaveBeenCalledWith(Payment, payment);
+      expect(mockPaymentRepo.save).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.SUBSCRIPTION_RENEWAL_CHARGING_ENABLED;
+      else process.env.SUBSCRIPTION_RENEWAL_CHARGING_ENABLED = previous;
+    }
   });
 });

@@ -20,6 +20,10 @@ export enum BreakGlassStatus {
 @Index(['status', 'expiresAt'])
 @Index(['reviewedBy', 'status'])
 export class BreakGlassAccess {
+  @Column({ name: 'tenant_id', type: 'uuid', nullable: true })
+  @Index()
+  tenantId: string | null;
+
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
