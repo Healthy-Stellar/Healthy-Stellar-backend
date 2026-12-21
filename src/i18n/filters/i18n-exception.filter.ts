@@ -15,9 +15,11 @@ export class I18nExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
     const status = exception.getStatus();
 
-    // Ensure I18n context is available
+    // Extract language from the request; I18nContext.current() may be undefined
+    // outside an i18n-resolved request, so never rely on it here.
     const lang = this.extractLanguage(request);
-    I18nContext.current().setLanguage(lang);
+    const contextLang = I18nContext.current()?.lang;
+    const effectiveLang = lang || contextLang;
 
     const exceptionResponse = exception.getResponse() as any;
     let message = exception.message;
@@ -25,28 +27,28 @@ export class I18nExceptionFilter implements ExceptionFilter {
 
     // Translate common HTTP exceptions
     if (status === HttpStatus.NOT_FOUND) {
-      translatedMessage = this.i18nService.translate('errors.notFound');
+      translatedMessage = this.i18nService.translate('errors.notFound', { lang: effectiveLang });
     } else if (status === HttpStatus.UNAUTHORIZED) {
-      translatedMessage = this.i18nService.translate('errors.unauthorized');
+      translatedMessage = this.i18nService.translate('errors.unauthorized', { lang: effectiveLang });
     } else if (status === HttpStatus.FORBIDDEN) {
-      translatedMessage = this.i18nService.translate('errors.forbidden');
+      translatedMessage = this.i18nService.translate('errors.forbidden', { lang: effectiveLang });
     } else if (status === HttpStatus.BAD_REQUEST) {
-      translatedMessage = this.i18nService.translate('errors.badRequest');
+      translatedMessage = this.i18nService.translate('errors.badRequest', { lang: effectiveLang });
     } else if (status === HttpStatus.CONFLICT) {
-      translatedMessage = this.i18nService.translate('errors.conflict');
+      translatedMessage = this.i18nService.translate('errors.conflict', { lang: effectiveLang });
     } else if (status === HttpStatus.UNPROCESSABLE_ENTITY) {
-      translatedMessage = this.i18nService.translate('errors.unprocessableEntity');
+      translatedMessage = this.i18nService.translate('errors.unprocessableEntity', { lang: effectiveLang });
     } else if (status === HttpStatus.TOO_MANY_REQUESTS) {
-      translatedMessage = this.i18nService.translate('errors.tooManyRequests');
+      translatedMessage = this.i18nService.translate('errors.tooManyRequests', { lang: effectiveLang });
     } else if (status === HttpStatus.SERVICE_UNAVAILABLE) {
-      translatedMessage = this.i18nService.translate('errors.serviceUnavailable');
+      translatedMessage = this.i18nService.translate('errors.serviceUnavailable', { lang: effectiveLang });
     } else if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
-      translatedMessage = this.i18nService.translate('errors.internalServerError');
+      translatedMessage = this.i18nService.translate('errors.internalServerError', { lang: effectiveLang });
     } else if (typeof exceptionResponse.message === 'string') {
       // If it's a custom error message, try to translate it
       const key = this.messageToTranslationKey(exceptionResponse.message);
       if (key) {
-        translatedMessage = this.i18nService.translate(key);
+        translatedMessage = this.i18nService.translate(key, { lang: effectiveLang });
       }
     }
 

@@ -9,6 +9,10 @@ already have access to the production environment.
 > [`src/operator-runbook/`](../../src/operator-runbook/) and is unrelated to the
 > Markdown procedures in this directory.
 
+**Related:** for the release and rollback checklist, the migration step, required
+secrets, and how the API and worker processes are deployed, see the
+[Deployment Guide](../deployment.md).
+
 ## Runbooks
 
 | Procedure | Purpose |
@@ -20,6 +24,7 @@ already have access to the production environment.
 | [Dead-Letter Queue Inspection and Replay](./dead-letter-queue.md) | Inspect jobs that exhausted retries, decide whether to replay, and replay them safely. |
 | [Projection Rebuild](./projection-rebuild.md) | Rebuild an event-sourced read model with `npm run projection:rebuild`. |
 | [Backup and Restore](./backup-and-restore.md) | Verify backups, run restore drills, and perform a database restore. |
+| [Data Retention](./data-retention.md) | Pause, resume, and dry-run the nightly retention enforcement job; apply tenant overrides and legal holds. |
 
 ## Conventions used in these runbooks
 

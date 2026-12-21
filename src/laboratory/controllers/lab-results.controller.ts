@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Body, Patch, Param, UseGuards, Request } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
@@ -9,7 +10,7 @@ import { CriticalAlertsService } from '../services/critical-alerts.service';
 import { CreateLabResultDto } from '../dto/create-lab-result.dto';
 
 @ApiTags('Laboratory - Results')
-@ApiBearerAuth('medical-auth')
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.PHYSICIAN, UserRole.NURSE)
 @Controller('laboratory/results')
@@ -24,7 +25,7 @@ export class LabResultsController {
   @ApiResponse({ status: 201, description: 'Lab results created successfully' })
   @ApiResponse({ status: 400, description: 'Result already exists for order item' })
   create(@Body() createDto: CreateLabResultDto, @Request() req: any) {
-    const userId = req.user?.id || 'system';
+    const userId = req.user?.userId || 'system';
     return this.labResultsService.create(createDto, userId);
   }
 
@@ -48,7 +49,7 @@ export class LabResultsController {
   @ApiResponse({ status: 200, description: 'Lab results verified successfully' })
   @ApiResponse({ status: 400, description: 'Cannot verify cancelled result' })
   verify(@Param('id') id: string, @Request() req: any) {
-    const userId = req.user?.id || 'system';
+    const userId = req.user?.userId || 'system';
     const verifierName = req.user?.name;
     return this.labResultsService.verify(id, userId, verifierName);
   }
@@ -62,7 +63,7 @@ export class LabResultsController {
     @Body('values') values: any[],
     @Request() req: any,
   ) {
-    const userId = req.user?.id || 'system';
+    const userId = req.user?.userId || 'system';
     return this.labResultsService.correct(id, correctionReason, values, userId);
   }
 

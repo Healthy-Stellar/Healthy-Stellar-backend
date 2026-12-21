@@ -6,7 +6,6 @@ import {
   Patch,
   Post,
   Query,
-  Req,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -15,20 +14,27 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { Request } from 'express';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/guards/roles.guard';
+import { Roles } from '../../auth/decorators/roles.decorator';
+import { CurrentUser } from '../../auth/decorators/current-user.decorator';
+import { UserRole } from '../../auth/entities/user.entity';
+import { JwtPayload } from '../../auth/services/auth-token.service';
 import { IncidentManagementService } from '../services/incident-management.service';
 import {
   AcknowledgeIncidentDto,
   CreateIncidentDto,
   IncidentManagementQueryDto,
   IncidentSlaReportQueryDto,
+  ReopenIncidentDto,
   ResolveIncidentManagementDto,
 } from '../dto/incident-management.dto';
 
 @ApiTags('incidents')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.COMPLIANCE_OFFICER)
 @Controller('incidents')
 export class IncidentManagementController {
   constructor(private readonly service: IncidentManagementService) {}
@@ -60,23 +66,34 @@ export class IncidentManagementController {
 
   @Patch(':id/acknowledge')
   @ApiOperation({ summary: 'Acknowledge an incident (sets firstResponseAt)' })
+  @ApiResponse({ status: 409, description: 'Invalid state transition' })
   acknowledge(
     @Param('id') id: string,
     @Body() dto: AcknowledgeIncidentDto,
-    @Req() req: Request,
+    @CurrentUser() user: JwtPayload,
   ) {
-    const responderId = (req.user as any)?.id ?? 'unknown';
-    return this.service.acknowledge(id, dto, responderId);
+    return this.service.acknowledge(id, dto, user.userId);
   }
 
   @Patch(':id/resolve')
   @ApiOperation({ summary: 'Resolve an incident' })
+  @ApiResponse({ status: 409, description: 'Invalid state transition' })
   resolve(
     @Param('id') id: string,
     @Body() dto: ResolveIncidentManagementDto,
-    @Req() req: Request,
+    @CurrentUser() user: JwtPayload,
   ) {
-    const responderId = (req.user as any)?.id ?? 'unknown';
-    return this.service.resolve(id, dto, responderId);
+    return this.service.resolve(id, dto, user.userId);
+  }
+
+  @Patch(':id/reopen')
+  @ApiOperation({ summary: 'Reopen a resolved incident (RESOLVED → OPEN)' })
+  @ApiResponse({ status: 409, description: 'Invalid state transition' })
+  reopen(
+    @Param('id') id: string,
+    @Body() dto: ReopenIncidentDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.reopen(id, dto, user.userId);
   }
 }

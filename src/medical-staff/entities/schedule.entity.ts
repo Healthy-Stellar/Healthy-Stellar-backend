@@ -1,3 +1,13 @@
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  CreateDateColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import { Doctor } from './doctor.entity';
+
 export enum DayOfWeek {
   MONDAY = 'monday',
   TUESDAY = 'tuesday',

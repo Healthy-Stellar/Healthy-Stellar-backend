@@ -4,18 +4,29 @@ import {
   UnauthorizedException,
   ConflictException,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'crypto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User, UserRole } from '../entities/user.entity';
 import { PasswordValidationService } from './password-validation.service';
-import { AuthTokenService } from './auth-token.service';
+import {
+  AuthTokenService,
+  JwtPayload,
+  MFA_PENDING_TOKEN_TTL_SECONDS,
+} from './auth-token.service';
 import { MfaService } from './mfa.service';
 import { SessionManagementService } from './session-management.service';
 import { RefreshTokenStoreService } from './refresh-token-store.service';
 import { AuditLogService } from '../../common/services/audit-log.service';
-import { RegisterDto, LoginDto, ChangePasswordDto } from '../dto/auth.dto';
+import { RegisterDto, RegisterStaffDto, LoginDto, ChangePasswordDto } from '../dto/auth.dto';
+
+/**
+ * Returned for every credential failure — unknown email, wrong password, or a
+ * locked account — so the login response never reveals which of those applies.
+ */
+const INVALID_CREDENTIALS_MESSAGE = 'Invalid email or password';
 
 export interface AuthResponse {
   user: {
@@ -26,12 +37,28 @@ export interface AuthResponse {
     role: UserRole;
     mfaEnabled: boolean;
   };
-  tokens: {
+  /**
+   * Omitted when `mfaRequired` is true: an MFA-enabled account gets no usable
+   * token pair until it completes POST /auth/mfa/verify-code.
+   */
+  tokens?: {
     accessToken: string;
     refreshToken: string;
     expiresIn: number;
   };
   mfaRequired?: boolean;
+  /**
+   * Short-lived token accepted only by the MFA challenge endpoints. Send it as
+   * `Authorization: Bearer <mfaToken>` to POST /auth/mfa/verify-code.
+   */
+  mfaToken?: string;
+  mfaTokenExpiresIn?: number;
+}
+
+export interface IssuedTokens {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
 }
 
 @Injectable()
@@ -47,6 +74,9 @@ export class AuthService {
     private auditLogService: AuditLogService,
   ) {}
 
+  /** Cached dummy hash for unknown-email logins; see {@link getDummyPasswordHash}. */
+  private dummyPasswordHash?: string;
+
   /**
    * Register new user (healthcare staff)
    */
@@ -56,6 +86,50 @@ export class AuthService {
     ipAddress: string,
     userAgent: string,
   ): Promise<AuthResponse> {
+    const savedUser = await this.createUser(registerDto, role, ipAddress);
+
+    // For healthcare staff, require MFA setup
+    if (role !== UserRole.PATIENT) {
+      savedUser.requiresPasswordChange = false; // Password was just set
+      await this.userRepository.save(savedUser);
+    }
+
+    // Create session. The id signed into the tokens is the row's primary key.
+    const sessionId = this.generateSessionId();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+    const refreshTokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+
+    const tokens = this.authTokenService.generateTokenPair(savedUser, sessionId, false);
+
+    await this.sessionManagementService.createSession(
+      savedUser.id,
+      tokens.accessToken,
+      tokens.refreshToken,
+      expiresAt,
+      refreshTokenExpiresAt,
+      ipAddress,
+      userAgent,
+      undefined,
+      { id: sessionId, mfaVerified: false },
+    );
+    await this.refreshTokenStore.store(sessionId, tokens.refreshToken);
+
+    return {
+      user: this.formatUser(savedUser),
+      tokens: {
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresIn: tokens.expiresIn,
+      },
+    };
+  }
+
+  private async createUser(
+    registerDto: RegisterDto,
+    role: UserRole,
+    ipAddress: string,
+    organizationId?: string,
+  ): Promise<User> {
     // Validate email uniqueness
     const existingUser = await this.userRepository.findOne({
       where: { email: registerDto.email },
@@ -96,6 +170,7 @@ export class AuthService {
       lastPasswordChangeAt: new Date(),
       mfaEnabled: false,
       requiresPasswordChange: false,
+      ...(organizationId ? { organizationId } : {}),
     });
 
     const savedUser = await this.userRepository.save(user);
@@ -109,38 +184,30 @@ export class AuthService {
       metadata: { email: savedUser.email, role: savedUser.role, success: true },
     });
 
-    // For healthcare staff, require MFA setup
-    if (role !== UserRole.PATIENT) {
-      savedUser.requiresPasswordChange = false; // Password was just set
-      await this.userRepository.save(savedUser);
+    return savedUser;
+  }
+
+  /**
+   * Admin-created staff account. Role assignment is checked against the caller's
+   * role and the new user inherits the caller's organization. No session or tokens
+   * are issued for the new account.
+   */
+  async registerStaff(
+    dto: RegisterStaffDto,
+    caller: JwtPayload,
+    ipAddress: string,
+  ): Promise<{ user: AuthResponse['user'] }> {
+    if (dto.role === UserRole.PATIENT) {
+      throw new BadRequestException('Use /register endpoint for patient registration');
     }
 
-    // Create session
-    const sessionId = this.generateSessionId();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
-    const refreshTokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+    const privilegedRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN];
+    if (caller.role !== UserRole.SUPER_ADMIN && privilegedRoles.includes(dto.role)) {
+      throw new ForbiddenException('Only a super admin can create admin accounts');
+    }
 
-    const tokens = this.authTokenService.generateTokenPair(user, sessionId);
-
-    await this.sessionManagementService.createSession(
-      savedUser.id,
-      tokens.accessToken,
-      tokens.refreshToken,
-      expiresAt,
-      refreshTokenExpiresAt,
-      ipAddress,
-      userAgent,
-    );
-    await this.refreshTokenStore.store(sessionId, tokens.refreshToken);
-
-    return {
-      user: this.formatUser(savedUser),
-      tokens: {
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-        expiresIn: tokens.expiresIn,
-      },
-    };
+    const savedUser = await this.createUser(dto, dto.role, ipAddress, caller.organizationId ?? undefined);
+    return { user: this.formatUser(savedUser) };
   }
 
   /**
@@ -148,21 +215,53 @@ export class AuthService {
    */
   async login(loginDto: LoginDto, ipAddress: string, userAgent: string): Promise<AuthResponse> {
     const { email, password } = loginDto;
+    const passwordPolicy = this.passwordValidationService.getPolicy();
+    const now = new Date();
 
     // Find user
     const user = await this.userRepository.findOne({ where: { email } });
 
-    if (
-      !user ||
-      !(await this.passwordValidationService.verifyPassword(password, user.passwordHash))
-    ) {
+    // Gate on the lock BEFORE verifying the password. Checking the lock first
+    // means (a) guessing against a locked account is pointless, and (b) the
+    // response cannot be used to tell a correct password from an incorrect one,
+    // because a locked account always gets the same generic error.
+    if (user && user.lockedUntil && user.lockedUntil > now) {
+      await this.auditLogService.log({
+        actorAddress: user.id,
+        action: 'LOGIN_FAILED',
+        ipAddress,
+        metadata: { reason: 'Account is locked', success: false },
+      });
+
+      // No counter increment and no re-arm here, so repeatedly hitting a locked
+      // account cannot extend the lock.
+      throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
+    }
+
+    // An elapsed lock is cleared here so the attempt counter starts fresh and a
+    // single typo after expiry cannot immediately re-lock the account.
+    if (user && user.lockedUntil) {
+      user.lockedUntil = null;
+      user.failedLoginAttempts = 0;
+    }
+
+    // Always run a password verification, even when the email is unknown (against
+    // a dummy hash), so response latency does not reveal which emails exist.
+    const passwordHash = user?.passwordHash ?? (await this.getDummyPasswordHash());
+    const passwordMatches = await this.passwordValidationService.verifyPassword(
+      password,
+      passwordHash,
+    );
+
+    if (!user || !passwordMatches) {
       // Increment failed login attempts
       if (user) {
         user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
 
-        // Lock account after 5 failed attempts
-        if (user.failedLoginAttempts >= 5) {
-          user.lockedUntil = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
+        if (user.failedLoginAttempts >= passwordPolicy.lockoutThreshold) {
+          user.lockedUntil = new Date(
+            Date.now() + passwordPolicy.lockoutDurationMinutes * 60 * 1000,
+          );
           await this.auditLogService.log({
             actorAddress: user.id,
             action: 'ACCOUNT_LOCKED',
@@ -181,18 +280,7 @@ export class AuthService {
         metadata: { reason: 'Invalid credentials', success: false },
       });
 
-      throw new UnauthorizedException('Invalid email or password');
-    }
-
-    // Check if account is locked
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
-      await this.auditLogService.log({
-        actorAddress: user.id,
-        action: 'LOGIN_FAILED',
-        ipAddress,
-        metadata: { reason: 'Account is locked', success: false },
-      });
-      throw new UnauthorizedException('Account is locked. Try again later');
+      throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
     }
 
     // Check if user is active
@@ -239,12 +327,47 @@ export class AuthService {
     user.lastLoginAt = new Date();
     await this.userRepository.save(user);
 
-    // Create session
+    // Create session. The id signed into the tokens is the row's primary key.
     const sessionId = this.generateSessionId();
+
+    if (mfaEnabled) {
+      // Password alone is not enough: issue only a short-lived MFA-pending
+      // token (no refresh token) and leave the session unverified until
+      // POST /auth/mfa/verify-code succeeds.
+      const mfaToken = this.authTokenService.generateMfaPendingToken(user, sessionId);
+      const pendingExpiresAt = new Date(Date.now() + MFA_PENDING_TOKEN_TTL_SECONDS * 1000);
+
+      await this.sessionManagementService.createSession(
+        user.id,
+        mfaToken,
+        null,
+        pendingExpiresAt,
+        pendingExpiresAt,
+        ipAddress,
+        userAgent,
+        undefined,
+        { id: sessionId, mfaVerified: false },
+      );
+
+      this.auditLogService.log({
+        actorAddress: user.id,
+        action: 'LOGIN_MFA_PENDING',
+        ipAddress,
+        metadata: { email: user.email, sessionId, success: true },
+      }).catch(() => {});
+
+      return {
+        user: this.formatUser(user),
+        mfaRequired: true,
+        mfaToken,
+        mfaTokenExpiresIn: MFA_PENDING_TOKEN_TTL_SECONDS,
+      };
+    }
+
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
     const refreshTokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
 
-    const tokens = this.authTokenService.generateTokenPair(user, sessionId, !mfaEnabled);
+    const tokens = this.authTokenService.generateTokenPair(user, sessionId, false);
 
     await this.sessionManagementService.createSession(
       user.id,
@@ -254,6 +377,8 @@ export class AuthService {
       refreshTokenExpiresAt,
       ipAddress,
       userAgent,
+      undefined,
+      { id: sessionId, mfaVerified: false },
     );
     await this.refreshTokenStore.store(sessionId, tokens.refreshToken);
 
@@ -272,8 +397,67 @@ export class AuthService {
         refreshToken: tokens.refreshToken,
         expiresIn: tokens.expiresIn,
       },
-      mfaRequired: mfaEnabled,
+      mfaRequired: false,
     };
+  }
+
+  /**
+   * Called after a TOTP / backup code has been verified for `sessionId`.
+   * Marks the session MFA-verified and issues the verified token pair, which
+   * replaces the MFA-pending token (or upgrades an existing session).
+   */
+  async completeMfaChallenge(
+    userId: string,
+    sessionId: string,
+    ipAddress: string,
+  ): Promise<IssuedTokens> {
+    const user = await this.userRepository.findOne({ where: { id: userId } });
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('User not found or inactive');
+    }
+
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+    const refreshTokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+
+    const tokens = this.authTokenService.generateTokenPair(user, sessionId, true);
+
+    await this.sessionManagementService.completeMfaChallenge(
+      sessionId,
+      user.id,
+      tokens.accessToken,
+      tokens.refreshToken,
+      expiresAt,
+      refreshTokenExpiresAt,
+    );
+    await this.refreshTokenStore.store(sessionId, tokens.refreshToken);
+
+    this.auditLogService.log({
+      actorAddress: user.id,
+      action: 'MFA_SESSION_VERIFIED',
+      ipAddress,
+      metadata: { email: user.email, sessionId, success: true },
+    }).catch(() => {});
+
+    return {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresIn: tokens.expiresIn,
+    };
+  }
+
+  /**
+   * A fixed, process-local hash used to keep password verification roughly
+   * constant-time for unknown emails: `login` always runs one verification, even
+   * when there is no user, so latency does not reveal which emails are
+   * registered. Computed lazily and cached.
+   */
+  private async getDummyPasswordHash(): Promise<string> {
+    if (!this.dummyPasswordHash) {
+      this.dummyPasswordHash = await this.passwordValidationService.hashPassword(
+        randomBytes(32).toString('hex'),
+      );
+    }
+    return this.dummyPasswordHash;
   }
 
   private isClinicalRole(role: UserRole): boolean {
@@ -288,12 +472,15 @@ export class AuthService {
   }
 
   /**
-   * Change password
+   * Change password.
+   * All sessions except the caller's current one are revoked immediately so
+   * other devices are forced to re-authenticate with the new password.
    */
   async changePassword(
     userId: string,
     changePasswordDto: ChangePasswordDto,
     ipAddress: string,
+    currentSessionId: string,
   ): Promise<void> {
     const { currentPassword, newPassword, confirmPassword } = changePasswordDto;
 
@@ -339,11 +526,19 @@ export class AuthService {
 
     await this.userRepository.save(user);
 
+    // Revoke all sessions except the one that performed the change, then
+    // delete their Redis refresh-token keys so rotation is impossible.
+    const revokedSessionIds = await this.sessionManagementService.revokeAllUserSessionsExcept(
+      userId,
+      currentSessionId,
+    );
+    await this.refreshTokenStore.revokeSessionIds(revokedSessionIds);
+
     await this.auditLogService.log({
       actorAddress: userId,
       action: 'PASSWORD_CHANGE',
       ipAddress,
-      metadata: { success: true },
+      metadata: { success: true, sessionsRevoked: revokedSessionIds.length },
     });
   }
 
@@ -415,13 +610,18 @@ export class AuthService {
    */
   async forgotPassword(email: string): Promise<{ token: string } | null> {
     const user = await this.userRepository.findOne({ where: { email } });
-    if (!user) return null;
-
     const token = randomBytes(32).toString('hex');
+    const hashedToken = createHash('sha256').update(token).digest('hex');
+
+    if (!user) {
+      // Perform comparable work to protect against timing attacks that leak account existence
+      return null;
+    }
+
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
     await this.userRepository.update(user.id, {
-      passwordResetToken: token,
+      passwordResetToken: hashedToken,
       passwordResetTokenExpiresAt: expiresAt,
     });
 
@@ -438,13 +638,23 @@ export class AuthService {
    * Consume a reset token and set a new password. Token is invalidated atomically on use.
    */
   async resetPassword(token: string, newPassword: string): Promise<void> {
+    const hashedToken = createHash('sha256').update(token).digest('hex');
     const user = await this.userRepository
       .createQueryBuilder('user')
       .addSelect('user.passwordResetToken')
-      .where('user.passwordResetToken = :token', { token })
+      .where('user.passwordResetToken = :token', { token: hashedToken })
       .getOne();
 
     if (!user || !user.passwordResetToken) {
+      throw new BadRequestException('Invalid or expired reset token');
+    }
+
+    const dbTokenBuf = Buffer.from(user.passwordResetToken, 'hex');
+    const providedTokenBuf = Buffer.from(hashedToken, 'hex');
+    if (
+      dbTokenBuf.length !== providedTokenBuf.length ||
+      !timingSafeEqual(dbTokenBuf, providedTokenBuf)
+    ) {
       throw new BadRequestException('Invalid or expired reset token');
     }
 
@@ -462,6 +672,10 @@ export class AuthService {
 
     const hashedPassword = await this.passwordValidationService.hashPassword(newPassword);
 
+    // Collect active session IDs before revoking so we can wipe their Redis keys.
+    const activeSessions = await this.sessionManagementService.getUserSessions(user.id);
+    const activeSessionIds = activeSessions.map((s) => s.id);
+
     await this.userRepository.update(user.id, {
       passwordHash: hashedPassword,
       passwordResetToken: null,
@@ -470,14 +684,24 @@ export class AuthService {
       requiresPasswordChange: false,
     });
 
+    // A password reset means the account was likely compromised — revoke every
+    // active session and its refresh token so the attacker is immediately locked out.
+    const revokedCount = await this.sessionManagementService.revokeAllUserSessions(user.id);
+    await this.refreshTokenStore.revokeSessionIds(activeSessionIds);
+
     await this.auditLogService.log({
       actorAddress: user.id,
       action: 'PASSWORD_RESET_COMPLETED',
-      metadata: { email: user.email, success: true },
+      metadata: { email: user.email, success: true, sessionsRevoked: revokedCount },
     });
   }
 
+  /**
+   * Session ids are UUIDs because they double as the `sessions` primary key
+   * (a uuid column). They are generated up front so the same value can be
+   * signed into the tokens and persisted.
+   */
   private generateSessionId(): string {
-    return randomBytes(16).toString('hex');
+    return randomUUID();
   }
 }

@@ -1,7 +1,9 @@
 import { Controller, Get, Post, Body, Param, Patch, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { ConsultationService } from '../services/consultation.service';
 import { CreateConsultationNoteDto } from '../dto/create-consultation-note.dto';
+import { UpdateConsultationNoteDto } from '../dto/update-consultation-note.dto';
 import { ConsultationOutcome } from '../entities/consultation-note.entity';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
@@ -9,7 +11,7 @@ import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../users/entities/user.entity';
 
 @ApiTags('Consultations')
-@ApiBearerAuth()
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('consultations')
 export class ConsultationController {
@@ -59,7 +61,10 @@ export class ConsultationController {
   @Roles(UserRole.PHYSICIAN, UserRole.ADMIN)
   @ApiOperation({ summary: 'Update consultation note' })
   @ApiResponse({ status: 200, description: 'Consultation note updated successfully' })
-  updateNote(@Param('id') id: string, @Body() updateData: any) {
-    return this.consultationService.update(id, updateData);
+  updateNote(
+    @Param('id') id: string,
+    @Body() updateConsultationDto: UpdateConsultationNoteDto,
+  ) {
+    return this.consultationService.update(id, updateConsultationDto);
   }
 }

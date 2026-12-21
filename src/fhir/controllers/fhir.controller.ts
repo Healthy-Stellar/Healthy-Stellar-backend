@@ -17,25 +17,36 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiHeader } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { Response } from 'express';
 import { FhirService } from '../services/fhir.service';
 import { BulkExportService } from '../services/bulk-export.service';
 import { FhirExceptionFilter } from '../filters/fhir-exception.filter';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { FhirAuthorizationGuard } from '../guards/fhir-authorization.guard';
 import { BulkExportQueryDto } from '../dto/bulk-export.dto';
 import { FhirOperationOutcome } from '../dto/fhir-resources.dto';
 import { ExportScope } from '../entities/bulk-export-job.entity';
 
 @ApiTags('FHIR R4')
-@ApiBearerAuth()
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @Controller('fhir/r4')
 @UseFilters(FhirExceptionFilter)
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, FhirAuthorizationGuard)
 export class FhirController {
   constructor(
     private readonly fhirService: FhirService,
     private readonly bulkExportService: BulkExportService,
   ) {}
+
+  /**
+   * Resolve the tenant id from the authenticated user context.
+   * JwtPayload carries `organizationId`; `tenantId` is accepted as a
+   * fallback for callers that already populate it.
+   */
+  private resolveTenantId(req: any): string | undefined {
+    return req?.user?.tenantId ?? req?.user?.organizationId;
+  }
 
   // ── Metadata & Capability ─────────────────────────────────────────────────
 
@@ -61,12 +72,14 @@ export class FhirController {
     @Res() res: Response,
   ) {
     const jobId = await this.bulkExportService.initiateExport(
-      req.user.id,
+      req.user.userId,
       req.user.role,
+      this.resolveTenantId(req),
       query._type,
       query._since,
       query._outputFormat,
       ExportScope.PATIENT,
+      undefined,
     );
 
     res
@@ -78,9 +91,10 @@ export class FhirController {
   @Get('Patient/:id')
   @ApiOperation({ summary: 'Get a patient resource' })
   @ApiResponse({ status: 200, description: 'Patient resource' })
+  @ApiResponse({ status: 403, description: 'Forbidden - not in patient compartment' })
   @ApiResponse({ status: 404, description: 'Patient not found' })
-  getPatient(@Param('id') id: string) {
-    return this.fhirService.getPatient(id);
+  getPatient(@Param('id') id: string, @Req() req: any) {
+    return this.fhirService.getPatient(id, req.user);
   }
 
   @Put('Patient/:id')
@@ -96,7 +110,7 @@ export class FhirController {
     @Headers('if-match') ifMatch?: string,
     @Req() req?: any,
   ) {
-    return this.fhirService.updatePatient(id, resource, ifMatch, req?.user?.id);
+    return this.fhirService.updatePatient(id, resource, ifMatch, req?.user?.userId, req?.user);
   }
 
   @Patch('Patient/:id')
@@ -111,13 +125,14 @@ export class FhirController {
     @Headers('if-match') ifMatch?: string,
     @Req() req?: any,
   ) {
-    return this.fhirService.patchPatient(id, patches, ifMatch, req?.user?.id);
+    return this.fhirService.patchPatient(id, patches, ifMatch, req?.user?.userId, req?.user);
   }
 
   @Get('Patient/:id/DocumentReference')
   @ApiOperation({ summary: 'Get patient documents' })
-  getPatientDocuments(@Param('id') id: string) {
-    return this.fhirService.getPatientDocuments(id);
+  @ApiResponse({ status: 403, description: 'Forbidden - not in patient compartment' })
+  getPatientDocuments(@Param('id') id: string, @Req() req: any) {
+    return this.fhirService.getPatientDocuments(id, req.user);
   }
 
   // ── DocumentReference Resource ────────────────────────────────────────────
@@ -125,9 +140,10 @@ export class FhirController {
   @Get('DocumentReference/:id')
   @ApiOperation({ summary: 'Get a document reference' })
   @ApiResponse({ status: 200, description: 'DocumentReference resource' })
+  @ApiResponse({ status: 403, description: 'Forbidden - not in patient compartment' })
   @ApiResponse({ status: 404, description: 'DocumentReference not found' })
-  getDocumentReference(@Param('id') id: string) {
-    return this.fhirService.getDocumentReference(id);
+  getDocumentReference(@Param('id') id: string, @Req() req: any) {
+    return this.fhirService.getDocumentReference(id, req.user);
   }
 
   @Put('DocumentReference/:id')
@@ -141,15 +157,16 @@ export class FhirController {
     @Headers('if-match') ifMatch?: string,
     @Req() req?: any,
   ) {
-    return this.fhirService.updateDocumentReference(id, resource, ifMatch, req?.user?.id);
+    return this.fhirService.updateDocumentReference(id, resource, ifMatch, req?.user?.userId, req?.user);
   }
 
   // ── Consent Resource ──────────────────────────────────────────────────────
 
   @Get('Consent/:id')
   @ApiOperation({ summary: 'Get a consent resource' })
-  getConsent(@Param('id') id: string) {
-    return this.fhirService.getConsent(id);
+  @ApiResponse({ status: 403, description: 'Forbidden - not in patient compartment' })
+  getConsent(@Param('id') id: string, @Req() req: any) {
+    return this.fhirService.getConsent(id, req.user);
   }
 
   @Put('Consent/:id')
@@ -161,15 +178,16 @@ export class FhirController {
     @Headers('if-match') ifMatch?: string,
     @Req() req?: any,
   ) {
-    return this.fhirService.updateConsent(id, resource, ifMatch, req?.user?.id);
+    return this.fhirService.updateConsent(id, resource, ifMatch, req?.user?.userId, req?.user);
   }
 
   // ── Provenance Resource ───────────────────────────────────────────────────
 
   @Get('Provenance')
   @ApiOperation({ summary: 'Get provenance records' })
-  getProvenance(@Query('target') target?: string) {
-    return this.fhirService.getProvenance(target || '');
+  @ApiResponse({ status: 403, description: 'Forbidden - not in patient compartment' })
+  getProvenance(@Query('target') target: string | undefined, @Req() req: any) {
+    return this.fhirService.getProvenance(target || '', req.user);
   }
 
   // ── Bulk Export (Async Operation) ─────────────────────────────────────────
@@ -187,12 +205,14 @@ export class FhirController {
     @Res() res: Response,
   ) {
     const jobId = await this.bulkExportService.initiateExport(
-      req.user.id,
+      req.user.userId,
       req.user.role,
+      this.resolveTenantId(req),
       query._type,
       query._since,
       query._outputFormat,
       ExportScope.SYSTEM,
+      undefined,
     );
 
     res
@@ -206,7 +226,7 @@ export class FhirController {
    * FHIR R4: GET [base]/Group/[id]/$export
    */
   @Get('Group/:groupId/$export')
-  @ApiOperation({ summary: 'Initiate group-level FHIR R4 bulk export' })
+  @ApiOperation({ summary: 'Initiate group-level bulk export' })
   @ApiResponse({ status: 202, description: 'Export job accepted' })
   async initiateGroupExport(
     @Param('groupId') groupId: string,
@@ -215,8 +235,9 @@ export class FhirController {
     @Res() res: Response,
   ) {
     const jobId = await this.bulkExportService.initiateExport(
-      req.user.id,
+      req.user.userId,
       req.user.role,
+      this.resolveTenantId(req),
       query._type,
       query._since,
       query._outputFormat,
@@ -230,38 +251,27 @@ export class FhirController {
       .send();
   }
 
+  /**
+   * Export status — poll the status of a bulk export job.
+   * FHIR R4: GET [base]/$export-status/[id]
+   */
   @Get('$export-status/:jobId')
   @ApiOperation({ summary: 'Get bulk export job status' })
+  @ApiResponse({ status: 200, description: 'Export job status' })
+  @ApiResponse({ status: 404, description: 'Export job not found' })
   async getExportStatus(@Param('jobId') jobId: string, @Req() req: any) {
-    return this.bulkExportService.getJobStatus(jobId, req.user.id, req.user.role);
+    return this.bulkExportService.getJobStatus(jobId, this.resolveTenantId(req));
   }
 
+  /**
+   * Cancel an in-progress bulk export job.
+   * FHIR R4: DELETE [base]/$export-status/[id]
+   */
   @Delete('$export-status/:jobId')
   @ApiOperation({ summary: 'Cancel a bulk export job' })
-  async cancelExport(
-    @Param('jobId') jobId: string,
-    @Req() req: any,
-    @Res() res: Response,
-  ) {
-    await this.bulkExportService.cancelJob(jobId, req.user.id, req.user.role);
-    res.status(HttpStatus.NO_CONTENT).send();
-  }
-
-  // ── Resource Conversion ────────────────────────────────────────────────────
-
-  @Post('convert/:resourceType')
-  @ApiOperation({ summary: 'Convert internal entity to FHIR resource' })
-  @ApiResponse({ status: 200, description: 'Conversion successful' })
-  @ApiResponse({ status: 400, description: 'Mapping validation failed' })
-  convertToFhir(@Param('resourceType') resourceType: string, @Body() entity: any) {
-    return this.fhirService.convertToFhir(resourceType, entity);
-  }
-
-  @Post('import')
-  @ApiOperation({ summary: 'Import FHIR resource to internal entity' })
-  @ApiResponse({ status: 200, description: 'Import successful' })
-  @ApiResponse({ status: 400, description: 'Validation failed' })
-  importFromFhir(@Body() resource: any) {
-    return this.fhirService.convertFromFhir(resource);
+  @ApiResponse({ status: 202, description: 'Export job cancellation accepted' })
+  @ApiResponse({ status: 404, description: 'Export job not found' })
+  async cancelExport(@Param('jobId') jobId: string, @Req() req: any) {
+    return this.bulkExportService.cancelJob(jobId, this.resolveTenantId(req));
   }
 }

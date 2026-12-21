@@ -17,6 +17,7 @@ import {
   ApiResponse,
   ApiBearerAuth,
 } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { Request } from 'express';
 import { AccessRequestService } from '../services/access-request.service';
 import { CreateAccessRequestDto } from '../dto/create-access-request.dto';
@@ -27,7 +28,7 @@ import { UserRole } from '../../auth/entities/user.entity';
 import { JwtPayload } from '../../auth/services/auth-token.service';
 
 @ApiTags('Access Requests')
-@ApiBearerAuth()
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard)
 @Controller('access')
 export class AccessRequestController {
@@ -64,14 +65,14 @@ export class AccessRequestController {
   }
 
   /**
-   * Patient approves a request — triggers on-chain grant_access.
+   * Patient approves a request — queues on-chain grant_access.
    */
   @Patch('requests/:id/approve')
   @HttpCode(HttpStatus.OK)
   @UseGuards(RolesGuard)
-  @Roles(UserRole.PATIENT, UserRole.ADMIN)
+  @Roles(UserRole.PATIENT)
   @ApiOperation({ summary: 'Patient approves an access request' })
-  @ApiResponse({ status: 200, description: 'Request approved; grant created on-chain' })
+  @ApiResponse({ status: 200, description: 'Request approved; grant queued for on-chain creation' })
   @ApiResponse({ status: 403, description: 'Not the target patient' })
   @ApiResponse({ status: 404, description: 'Request not found' })
   @ApiResponse({ status: 409, description: 'Request already responded to or expired' })
@@ -89,7 +90,7 @@ export class AccessRequestController {
   @Patch('requests/:id/deny')
   @HttpCode(HttpStatus.OK)
   @UseGuards(RolesGuard)
-  @Roles(UserRole.PATIENT, UserRole.ADMIN)
+  @Roles(UserRole.PATIENT)
   @ApiOperation({ summary: 'Patient denies an access request' })
   @ApiResponse({ status: 200, description: 'Request denied' })
   @ApiResponse({ status: 403, description: 'Not the target patient' })

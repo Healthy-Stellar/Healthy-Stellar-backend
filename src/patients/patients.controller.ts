@@ -16,6 +16,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../common/constants/swagger.constants';
 
 import { PatientsService } from './patients.service';
 import { PatientTimelineService } from './services/patient-timeline.service';
@@ -31,6 +32,9 @@ import { PatientOwnerGuard } from './guards/patient-owner.guard';
 import { GeoRestrictionGuard } from './guards/geo-restriction.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { JwtPayload } from '../auth/services/auth-token.service';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { UserRole } from '../auth/entities/user.entity';
 import { CurrentUser } from '../common/decorators/audit-context.decorator';
 import { PhiAuditInterceptor } from '../common/interceptors/phi-audit.interceptor';
 
@@ -44,20 +48,26 @@ export class PatientsController {
   ) { }
 
   @Post()
-  @ApiOperation({ summary: 'Register a new patient' })
-  async createPatient(@Body() dto: CreatePatientDto) {
-    return this.patientsService.create(dto);
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MEDICAL_RECORDS)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Register a new patient (registration staff and admin only)' })
+  @ApiResponse({ status: 201, description: 'Patient registered' })
+  @ApiResponse({ status: 401, description: 'Unauthenticated' })
+  @ApiResponse({ status: 403, description: 'Forbidden - insufficient role' })
+  async createPatient(@Body() dto: CreatePatientDto, @CurrentUser() user: JwtPayload) {
+    return this.patientsService.create(dto, user.userId);
   }
 
   @Get(':id')
-  @UseGuards(PatientPrivacyGuard, GeoRestrictionGuard)
+  @UseGuards(JwtAuthGuard, PatientPrivacyGuard, GeoRestrictionGuard)
   @ApiOperation({ summary: 'Get patient by ID' })
-  async getPatientById(@Param('id') id: string) {
+  async getPatientById(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.patientsService.findById(id);
   }
 
   @Get('/admin/all/')
-  @UseGuards(AdminGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiOperation({ summary: 'Get all patients (admin only)' })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'pageSize', required: false, type: Number, example: 20 })
@@ -66,7 +76,7 @@ export class PatientsController {
   }
 
   @Get()
-  @UseGuards(AdminGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiOperation({ summary: 'Search patients' })
   search(@Query('query') q: string) {
     return this.patientsService.search(q);
@@ -78,18 +88,22 @@ export class PatientsController {
    * Empty array removes all restrictions.
    */
   @Patch(':address/geo-restrictions')
-  @UseGuards(PatientPrivacyGuard)
+  @UseGuards(JwtAuthGuard, PatientPrivacyGuard)
   @ApiOperation({ summary: 'Set geo-restrictions for a patient record' })
   @ApiParam({ name: 'address', description: 'Patient ID (Stellar address)' })
   @ApiResponse({ status: 200, description: 'Geo-restrictions updated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
-  async setGeoRestrictions(@Param('address') address: string, @Body() dto: SetGeoRestrictionsDto) {
+  async setGeoRestrictions(
+    @Param('address') address: string,
+    @Body() dto: SetGeoRestrictionsDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
     return this.patientsService.setGeoRestrictions(address, dto.allowedCountries);
   }
 
   @Patch(':address/notification-preferences')
   @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
+  @ApiBearerAuth(API_BEARER_AUTH_SCHEME)
   @ApiOperation({ summary: 'Update notification preferences for the authenticated patient' })
   @ApiResponse({ status: 200, description: 'Notification preferences updated' })
   @ApiResponse({
@@ -112,7 +126,7 @@ export class PatientsController {
   }
 
   @Post('merge/:sourceId/:targetId')
-  @UseGuards(AdminGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiOperation({ summary: 'Merge duplicate patient records (admin only)' })
   @ApiResponse({ status: 200, description: 'Patients merged successfully' })
   @ApiResponse({ status: 404, description: 'Patient not found' })
@@ -122,7 +136,7 @@ export class PatientsController {
   }
 
   @Post(':id/admit')
-  @UseGuards(AdminGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiOperation({ summary: 'Admit a patient (admin only)' })
   async admitPatient(@Param('id') id: string) {
     return this.patientsService.admit(id);
@@ -143,8 +157,12 @@ export class PatientsController {
    * - stellarAddress and nationalIdHash are immutable (not in DTO)
    */
   @Patch(':address/profile')
-  @UseGuards(PatientOwnerGuard)
-  async updateProfile(@Param('address') address: string, @Body() dto: UpdatePatientProfileDto) {
+  @UseGuards(JwtAuthGuard, PatientOwnerGuard)
+  async updateProfile(
+    @Param('address') address: string,
+    @Body() dto: UpdatePatientProfileDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
     return this.patientsService.updateProfile(address, dto);
   }
 
@@ -156,7 +174,7 @@ export class PatientsController {
    * Patient and admin access only
    */
   @Get(':address/timeline')
-  @UseGuards(PatientPrivacyGuard)
+  @UseGuards(JwtAuthGuard, PatientPrivacyGuard)
   @ApiOperation({ summary: 'Get patient timeline (chronological events)' })
   @ApiParam({ name: 'address', description: 'Patient Stellar address' })
   @ApiResponse({ status: 200, description: 'Timeline retrieved successfully', type: PatientTimelineResponse })
@@ -165,6 +183,7 @@ export class PatientsController {
   async getTimeline(
     @Param('address') address: string,
     @Query() query: PatientTimelineDto,
+    @CurrentUser() user: JwtPayload,
   ): Promise<PatientTimelineResponse> {
     return this.timelineService.getTimeline(address, query.page || 1, query.limit || 20);
   }
@@ -178,7 +197,7 @@ export class PatientsController {
    * - Stored locally
    */
   @Post(':id/photo')
-  @UseGuards(PatientPrivacyGuard)
+  @UseGuards(JwtAuthGuard, PatientPrivacyGuard)
   @UseInterceptors(
     FileInterceptor('file', {
       storage: diskStorage({
@@ -201,6 +220,7 @@ export class PatientsController {
   async uploadPatientPhoto(
     @Param('id') patientId: string,
     @UploadedFile() file: Express.Multer.File,
+    @CurrentUser() user: JwtPayload,
   ) {
     if (!file) {
       throw new BadRequestException('Image file is required');

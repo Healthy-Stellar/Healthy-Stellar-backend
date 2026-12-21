@@ -3,7 +3,14 @@ import { QueueController } from './queue.controller';
 import { QueueService } from './queue.service';
 import { NotFoundException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { JOB_STATUS } from './queue.constants';
+import { firstValueFrom, of, toArray } from 'rxjs';
+
+/** Authenticated request as JwtAuthGuard leaves it. */
+const REQ = { user: { id: 'user-1', organizationId: 'tenant-a', role: 'physician' } };
+/** Caller context the controller derives from REQ. */
+const CALLER = { userId: 'user-1', tenantId: 'tenant-a', isAdmin: false };
 
 describe('QueueController', () => {
   let controller: QueueController;
@@ -12,8 +19,9 @@ describe('QueueController', () => {
 
   beforeEach(async () => {
     mockQueueService = {
-      getJobStatusById: jest.fn(),
-      getJobStatus: jest.fn(),
+      getAuthorizedJobStatusById: jest.fn(),
+      getAuthorizedJobStatus: jest.fn(),
+      subscribeToAuthorizedJob: jest.fn(),
     };
 
     mockJwtService = {
@@ -33,13 +41,8 @@ describe('QueueController', () => {
         },
       ],
     })
-      .useMocker((token) => {
-        if (token === 'JwtAuthGuard') {
-          return {
-            canActivate: jest.fn(() => true),
-          };
-        }
-      })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: jest.fn(() => true) })
       .compile();
 
     controller = module.get<QueueController>(QueueController);
@@ -60,12 +63,12 @@ describe('QueueController', () => {
         completedAt: null,
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(mockStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(mockStatus);
 
-      const result = await controller.getJobStatus('job-123');
+      const result = await controller.getJobStatus('job-123', REQ);
 
       expect(result).toEqual(mockStatus);
-      expect(mockQueueService.getJobStatusById).toHaveBeenCalledWith('job-123');
+      expect(mockQueueService.getAuthorizedJobStatusById).toHaveBeenCalledWith('job-123', CALLER);
     });
 
     it('should return formatted response with all fields', async () => {
@@ -82,9 +85,9 @@ describe('QueueController', () => {
         completedAt: '2026-03-28T10:00:15Z',
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(rawStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(rawStatus);
 
-      const result = await controller.getJobStatus('job-001');
+      const result = await controller.getJobStatus('job-001', REQ);
 
       expect(result.jobId).toBe('job-001');
       expect(result.status).toBe(JOB_STATUS.COMPLETED);
@@ -93,13 +96,11 @@ describe('QueueController', () => {
     });
 
     it('should throw NotFoundException when job not found', async () => {
-      mockQueueService.getJobStatusById.mockRejectedValue(
+      mockQueueService.getAuthorizedJobStatusById.mockRejectedValue(
         new NotFoundException('Job not found'),
       );
 
-      await expect(controller.getJobStatus('non-existent')).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(controller.getJobStatus('non-existent', REQ)).rejects.toThrow(NotFoundException);
     });
 
     it('should handle job in PENDING state', async () => {
@@ -116,9 +117,9 @@ describe('QueueController', () => {
         completedAt: null,
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(pendingStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(pendingStatus);
 
-      const result = await controller.getJobStatus('job-pending');
+      const result = await controller.getJobStatus('job-pending', REQ);
 
       expect(result.status).toBe(JOB_STATUS.PENDING);
       expect(result.progress).toBe(0);
@@ -139,9 +140,9 @@ describe('QueueController', () => {
         completedAt: '2026-03-28T10:01:00Z',
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(failedStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(failedStatus);
 
-      const result = await controller.getJobStatus('job-failed');
+      const result = await controller.getJobStatus('job-failed', REQ);
 
       expect(result.status).toBe(JOB_STATUS.FAILED);
       expect(result.error).toBe('Contract simulation failed');
@@ -165,22 +166,22 @@ describe('QueueController', () => {
         completedAt: '2026-03-28T10:00:15Z',
       };
 
-      mockQueueService.getJobStatus.mockResolvedValue(mockStatus);
+      mockQueueService.getAuthorizedJobStatus.mockResolvedValue(mockStatus);
 
-      const result = await controller.getJobStatusByCorrelationId('corr-456');
+      const result = await controller.getJobStatusByCorrelationId('corr-456', REQ);
 
       expect(result).toEqual(mockStatus);
-      expect(mockQueueService.getJobStatus).toHaveBeenCalledWith('corr-456');
+      expect(mockQueueService.getAuthorizedJobStatus).toHaveBeenCalledWith('corr-456', CALLER);
     });
 
     it('should throw NotFoundException for non-existent correlation ID', async () => {
-      mockQueueService.getJobStatus.mockRejectedValue(
+      mockQueueService.getAuthorizedJobStatus.mockRejectedValue(
         new NotFoundException('Job not found'),
       );
 
-      await expect(
-        controller.getJobStatusByCorrelationId('non-existent'),
-      ).rejects.toThrow(NotFoundException);
+      await expect(controller.getJobStatusByCorrelationId('non-existent', REQ)).rejects.toThrow(
+        NotFoundException,
+      );
     });
 
     it('should search across all queues', async () => {
@@ -197,12 +198,12 @@ describe('QueueController', () => {
         completedAt: null,
       };
 
-      mockQueueService.getJobStatus.mockResolvedValue(mockStatus);
+      mockQueueService.getAuthorizedJobStatus.mockResolvedValue(mockStatus);
 
-      const result = await controller.getJobStatusByCorrelationId('corr-multi');
+      const result = await controller.getJobStatusByCorrelationId('corr-multi', REQ);
 
       expect(result.jobId).toBe('job-multi-queue');
-      expect(mockQueueService.getJobStatus).toHaveBeenCalledWith('corr-multi');
+      expect(mockQueueService.getAuthorizedJobStatus).toHaveBeenCalledWith('corr-multi', CALLER);
     });
   });
 
@@ -221,9 +222,9 @@ describe('QueueController', () => {
         completedAt: null,
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(mockStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(mockStatus);
 
-      const result = await controller.getJobStatus('job-fmt');
+      const result = await controller.getJobStatus('job-fmt', REQ);
 
       expect(typeof result.jobId).toBe('string');
       expect(typeof result.correlationId).toBe('string');
@@ -257,9 +258,9 @@ describe('QueueController', () => {
         completedAt: '2026-03-28T10:00:15Z',
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(mockStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(mockStatus);
 
-      const result = await controller.getJobStatus('job-complex');
+      const result = await controller.getJobStatus('job-complex', REQ);
 
       expect(result.result).toEqual(complexResult);
       expect(result.result.blockHeight).toBe(12345);
@@ -279,9 +280,9 @@ describe('QueueController', () => {
         completedAt: null,
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(mockStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(mockStatus);
 
-      const result = await controller.getJobStatus('job-null');
+      const result = await controller.getJobStatus('job-null', REQ);
 
       expect(result.error).toBeNull();
       expect(result.result).toBeNull();
@@ -292,14 +293,14 @@ describe('QueueController', () => {
 
   describe('Error handling', () => {
     it('should provide helpful error message for missing jobs', async () => {
-      mockQueueService.getJobStatusById.mockRejectedValue(
+      mockQueueService.getAuthorizedJobStatusById.mockRejectedValue(
         new NotFoundException(
           `Job with ID 'missing-job' not found. Job may have completed and been removed from queue.`,
         ),
       );
 
       try {
-        await controller.getJobStatus('missing-job');
+        await controller.getJobStatus('missing-job', REQ);
         fail('Should have thrown');
       } catch (error) {
         expect(error).toBeInstanceOf(NotFoundException);
@@ -309,9 +310,9 @@ describe('QueueController', () => {
 
     it('should handle service errors gracefully', async () => {
       const serviceError = new Error('Redis connection failed');
-      mockQueueService.getJobStatusById.mockRejectedValue(serviceError);
+      mockQueueService.getAuthorizedJobStatusById.mockRejectedValue(serviceError);
 
-      await expect(controller.getJobStatus('job-123')).rejects.toThrow(
+      await expect(controller.getJobStatus('job-123', REQ)).rejects.toThrow(
         'Redis connection failed',
       );
     });
@@ -332,21 +333,77 @@ describe('QueueController', () => {
         completedAt: '2026-03-28T10:00:15Z',
       };
 
-      mockQueueService.getJobStatusById.mockResolvedValue(mockStatus);
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue(mockStatus);
 
       // Controller uses @HttpCode(HttpStatus.OK) by default
-      const result = await controller.getJobStatus('job-ok');
+      const result = await controller.getJobStatus('job-ok', REQ);
       expect(result).toBeDefined();
     });
 
     it('should eventually return 404 when job not found', async () => {
-      mockQueueService.getJobStatusById.mockRejectedValue(
+      mockQueueService.getAuthorizedJobStatusById.mockRejectedValue(
         new NotFoundException('Job not found'),
       );
 
-      await expect(controller.getJobStatus('not-found')).rejects.toThrow(
-        NotFoundException,
+      await expect(controller.getJobStatus('not-found', REQ)).rejects.toThrow(NotFoundException);
+    });
+  });
+  describe('caller context', () => {
+    it('uses the principal tenant (organizationId) and flags admins', async () => {
+      mockQueueService.getAuthorizedJobStatusById.mockResolvedValue({ jobId: 'job-1' });
+
+      await controller.getJobStatus('job-1', {
+        user: { sub: 'admin-1', organizationId: 'tenant-a', tenantId: 'ignored', role: 'ADMIN' },
+      });
+
+      expect(mockQueueService.getAuthorizedJobStatusById).toHaveBeenCalledWith('job-1', {
+        userId: 'admin-1',
+        tenantId: 'tenant-a',
+        isAdmin: true,
+      });
+    });
+
+    it('falls back to tenantId when organizationId is absent', async () => {
+      mockQueueService.getAuthorizedJobStatus.mockResolvedValue({ jobId: 'job-1' });
+
+      await controller.getJobStatusByCorrelationId('corr-1', {
+        user: { userId: 'user-9', tenantId: 'tenant-z', roles: ['patient'] },
+      });
+
+      expect(mockQueueService.getAuthorizedJobStatus).toHaveBeenCalledWith('corr-1', {
+        userId: 'user-9',
+        tenantId: 'tenant-z',
+        isAdmin: false,
+      });
+    });
+  });
+
+  describe('streamJobStatus', () => {
+    it('authorizes via the service and maps statuses to SSE messages', async () => {
+      mockQueueService.subscribeToAuthorizedJob.mockResolvedValue(
+        of(
+          { jobId: 'job-1', status: JOB_STATUS.PROCESSING, progress: 10 },
+          { jobId: 'job-1', status: JOB_STATUS.COMPLETED, progress: 100, result: { ok: true } },
+        ),
       );
+
+      const stream = await controller.streamJobStatus('job-1', REQ);
+      const messages = await firstValueFrom(stream.pipe(toArray()));
+
+      expect(mockQueueService.subscribeToAuthorizedJob).toHaveBeenCalledWith('job-1', CALLER);
+      expect(messages.map((m: any) => m.data.status)).toEqual([
+        JOB_STATUS.PROCESSING,
+        JOB_STATUS.COMPLETED,
+      ]);
+      expect((messages[1] as any).data.result).toEqual({ ok: true });
+    });
+
+    it('rejects (HTTP 404) instead of opening a stream for an unauthorized caller', async () => {
+      mockQueueService.subscribeToAuthorizedJob.mockRejectedValue(
+        new NotFoundException('Job with ID job-1 not found'),
+      );
+
+      await expect(controller.streamJobStatus('job-1', REQ)).rejects.toThrow(NotFoundException);
     });
   });
 });

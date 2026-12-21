@@ -3,13 +3,14 @@ import { ClinicalAlertService } from '../services/clinical-alert.service';
 import { DashboardService } from '../services/dashboard.service';
 import { AlertType, AlertPriority } from '../entities/clinical-alert.entity';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/entities/user.entity';
 
 @ApiTags('clinical-alerts')
-@ApiBearerAuth('medical-auth')
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('clinical-alerts')
 export class ClinicalAlertsController {
@@ -58,7 +59,7 @@ export class ClinicalAlertsController {
   @Put(':id/acknowledge')
   @Roles(UserRole.ADMIN, UserRole.PHYSICIAN, UserRole.NURSE)
   async acknowledgeAlert(@Param('id') alertId: string, @Request() req: any) {
-    const userId: string = req.user.id;
+    const userId: string = req.user.userId;
     return await this.clinicalAlertService.acknowledgeAlert(alertId, userId);
   }
 
@@ -69,7 +70,7 @@ export class ClinicalAlertsController {
     @Body() body: { resolutionNotes?: string },
     @Request() req: any,
   ) {
-    const userId: string = req.user.id;
+    const userId: string = req.user.userId;
     return await this.clinicalAlertService.resolveAlert(alertId, userId, body.resolutionNotes);
   }
 

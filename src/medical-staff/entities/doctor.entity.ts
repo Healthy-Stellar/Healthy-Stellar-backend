@@ -9,6 +9,11 @@ import {
   ManyToMany,
   JoinTable,
 } from 'typeorm';
+import { Department } from './department.entity';
+import { Schedule } from './schedule.entity';
+import { PerformanceMetric } from './performance-metric.entity';
+import { ContinuingEducation } from './continuing-education.entity';
+import { Specialty } from './specialty.entity';
 
 export enum SpecializationType {
   CARDIOLOGY = 'cardiology',

@@ -19,9 +19,10 @@ export enum TransferStatus {
 }
 
 export enum ReceiptStatus {
-  PENDING = 'pending',
-  ANCHORED = 'anchored',
-  FAILED = 'failed',
+  NOT_ANCHORED = 'NOT_ANCHORED',
+  ANCHORING = 'ANCHORING',
+  ANCHORED = 'ANCHORED',
+  ANCHOR_FAILED = 'ANCHOR_FAILED',
 }
 
 @Entity('patient_transfers')
@@ -81,13 +82,18 @@ export class PatientTransfer {
   @Column({ name: 'stellar_tx_hash', type: 'varchar', length: 128, nullable: true })
   stellarTxHash: string;
 
+  /** Status of the Stellar receipt anchoring */
   @Column({
     name: 'receipt_status',
     type: 'enum',
     enum: ReceiptStatus,
-    default: ReceiptStatus.PENDING,
+    default: ReceiptStatus.NOT_ANCHORED,
   })
   receiptStatus: ReceiptStatus;
+
+  /** Error message if receipt anchoring failed */
+  @Column({ name: 'receipt_error', type: 'text', nullable: true })
+  receiptError: string;
 
   /** IDs of medical records shared with the receiving hospital */
   @Column({ name: 'shared_record_ids', type: 'text', array: true, default: [] })

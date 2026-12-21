@@ -13,8 +13,10 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { Response } from 'express';
 import { GdprService } from '../services/gdpr.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -32,13 +34,27 @@ import * as fs from 'fs';
 @ApiTags('GDPR Data Subject Rights')
 @Controller('gdpr')
 @UseGuards(JwtAuthGuard, ThrottlerBehindProxyGuard)
-@ApiBearerAuth()
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 export class GdprController {
   constructor(
     private readonly gdprService: GdprService,
     @InjectRepository(GdprRequest)
     private readonly gdprRequestRepository: Repository<GdprRequest>,
   ) {}
+
+  /**
+   * JwtAuthGuard sets req.user to the JwtPayload, whose identifier is
+   * `userId` (there is no `id`). Reading the wrong field yields undefined,
+   * which TypeORM silently drops from WHERE clauses — returning every user's
+   * GDPR requests. Fail closed instead.
+   */
+  private requireUserId(req: any): string {
+    const userId = req?.user?.userId;
+    if (!userId || typeof userId !== 'string') {
+      throw new UnauthorizedException('Authenticated user id missing');
+    }
+    return userId;
+  }
 
   @Post(['data-export-request', 'export-request'])
   @HttpCode(HttpStatus.ACCEPTED)
@@ -48,7 +64,7 @@ export class GdprController {
   @ApiResponse({ status: 409, description: 'A pending or in-progress request already exists' })
   @AuditLog('GDPR_EXPORT_REQUEST', 'GdprRequest')
   async requestDataExport(@Req() req) {
-    const userId = req.user.id;
+    const userId = this.requireUserId(req);
     return this.gdprService.createExportRequest(userId);
   }
 
@@ -60,15 +76,24 @@ export class GdprController {
   @ApiResponse({ status: 409, description: 'A pending or in-progress request already exists' })
   @AuditLog('GDPR_ERASURE_REQUEST', 'GdprRequest')
   async requestErasure(@Req() req, @Body() dto?: CreateErasureRequestDto) {
-    const userId = req.user.id;
-    return this.gdprService.createErasureRequest(userId, dto);
+    const userId = this.requireUserId(req);
+    // Derive the subject and operator from the authenticated principal. Any
+    // client-supplied patientId/tenantId/requestorIdentity in the body is
+    // ignored so the compliance log cannot be forged.
+    const requestor = {
+      userId,
+      patientId: req?.user?.patientId ?? userId,
+      tenantId: req?.user?.organizationId ?? req?.user?.tenantId,
+      identity: req?.user,
+    };
+    return this.gdprService.createErasureRequest(userId, requestor, dto);
   }
 
   @Get('requests')
   @ApiOperation({ summary: 'List all submitted GDPR requests and their status' })
   @ApiResponse({ status: 200, description: 'List of GDPR requests' })
   async getRequests(@Req() req) {
-    const userId = req.user.id;
+    const userId = this.requireUserId(req);
     return this.gdprService.getRequestsByUser(userId);
   }
 
@@ -80,7 +105,7 @@ export class GdprController {
   })
   @ApiResponse({ status: 200, description: 'Per-module deletion preview' })
   async previewErasure(@Req() req) {
-    const userId = req.user.id;
+    const userId = this.requireUserId(req);
     return this.gdprService.previewErasure(userId);
   }
 
@@ -99,7 +124,7 @@ export class GdprController {
     @Req() req,
     @Res() res: Response,
   ) {
-    const userId = req.user.id;
+    const userId = this.requireUserId(req);
 
     const request = await this.gdprRequestRepository.findOne({
       where: { id: requestId },

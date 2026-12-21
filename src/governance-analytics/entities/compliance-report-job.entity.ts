@@ -29,11 +29,16 @@ export class ComplianceReportJob {
   @Column({ type: 'varchar' })
   reportType: ComplianceReportType;
 
+  /**
+   * Postgres `date` columns are hydrated by TypeORM as 'YYYY-MM-DD' strings,
+   * not Date objects, so readers must convert explicitly (see
+   * ComplianceReportsService.toDay()).
+   */
   @Column({ type: 'date' })
-  startDate: Date;
+  startDate: Date | string;
 
   @Column({ type: 'date' })
-  endDate: Date;
+  endDate: Date | string;
 
   @Column({ type: 'varchar', default: ComplianceReportStatus.PENDING })
   @Index()
@@ -41,6 +46,11 @@ export class ComplianceReportJob {
 
   @Column({ type: 'uuid', nullable: true })
   requestedByUserId: string;
+
+  /** Owning tenant. Null marks a platform-wide report, which only SUPER_ADMIN may read. */
+  @Column({ type: 'uuid', nullable: true })
+  @Index('IDX_compliance_report_jobs_tenantId')
+  tenantId: string | null;
 
   @Column({ type: 'varchar', nullable: true })
   pdfPath: string;

@@ -8,6 +8,7 @@ import { SubscriptionRateLimiterService } from './services/subscription-rate-lim
 import { PubSubModule } from '../pubsub/pubsub.module';
 import {
   SubscriptionsActiveGauge,
+  GraphqlSubscriptionIteratorsActiveGauge,
   SubscriptionsRejectedCounter,
   SubscriptionsTimedOutCounter,
 } from '../metrics/custom-metrics.service';
@@ -29,6 +30,7 @@ import {
     SubscriptionAuthGuard,
     SubscriptionRateLimiterService,
     SubscriptionsActiveGauge,
+    GraphqlSubscriptionIteratorsActiveGauge,
     SubscriptionsRejectedCounter,
     SubscriptionsTimedOutCounter,
   ],

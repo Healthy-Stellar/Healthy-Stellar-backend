@@ -98,6 +98,15 @@ import { TelemedicineModule } from './telemedicine-and-remote/src/telemedicine/T
 import { User } from './auth/entities/user.entity';
 import { MigrationCliModule } from './Migration-CLI/migration-cli.module';
 
+/**
+ * Schedulers must run in exactly one process. When `SCHEDULER_ENABLED` is
+ * `false` (the default for API replicas), `ScheduleModule` is not registered
+ * here so no `@Cron` job is scheduled in this process. The dedicated worker
+ * process (see `WorkerModule`) sets `SCHEDULER_ENABLED=true` and is the only
+ * process that runs cron jobs. See deployment docs for details.
+ */
+const schedulerEnabled = process.env.SCHEDULER_ENABLED === 'true';
+
 @Module({
   imports: [
     LoggerModule,
@@ -112,7 +121,7 @@ import { MigrationCliModule } from './Migration-CLI/migration-cli.module';
       useClass: DatabaseConfig,
     }),
     TypeOrmModule.forFeature([User]),
-    ScheduleModule.forRoot(),
+    ...(schedulerEnabled ? [ScheduleModule.forRoot()] : []),
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule],
       useClass: ThrottlerConfigService,
@@ -182,14 +191,11 @@ import { MigrationCliModule } from './Migration-CLI/migration-cli.module';
     ConsistencyCheckerModule,
     WebhooksModule,
     GovernanceAnalyticsModule,
-    IdempotencyModule,
     DlqModule,
-    OperatorRunbookModule,
     IncidentModule,
     BedOccupancyModule,
     MedicalStaffModule,
     EhrImportModule,
-    HealthcareMonitoringModule,
     AppointmentsModule,
     SurgicalModule,
     TelemedicineModule,
@@ -248,6 +254,8 @@ import { MigrationCliModule } from './Migration-CLI/migration-cli.module';
       provide: APP_PIPE,
       useClass: MedicalDataValidationPipe,
     },
+    // CustomThrottlerGuard relies on Express `req.ip`, which is only trustworthy
+    // when `trust proxy` is configured (see `resolveTrustProxy` in main.ts).
     {
       provide: APP_GUARD,
       useClass: CustomThrottlerGuard,

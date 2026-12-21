@@ -5,6 +5,7 @@ import { SubscriptionPlan } from '../entities/subscription-plan.entity';
 import { PatientSubscription } from '../entities/patient-subscription.entity';
 import { Billing } from '../entities/billing.entity';
 import { SubscriptionStatus, SubscriptionCadence } from '../../common/enums';
+import { AuditService } from '../../audit/audit.service';
 import {
   CreateSubscriptionPlanDto,
   UpdateSubscriptionPlanDto,
@@ -13,6 +14,27 @@ import {
   ChangeSubscriptionPlanDto,
   SubscriptionSearchDto,
 } from '../dto/subscription.dto';
+
+/**
+ * Result of attempting to charge a renewal through a payment gateway.
+ */
+export type PaymentChargeResult =
+  | { status: 'succeeded'; transactionId?: string }
+  | { status: 'declined'; reason?: string }
+  | { status: 'unavailable'; reason?: string };
+
+/**
+ * Abstraction over a real payment gateway. Implementations must perform an
+ * actual charge; the renewal task must never fabricate an outcome.
+ */
+export interface PaymentGateway {
+  charge(params: {
+    subscriptionId: string;
+    patientId: string;
+    amount: number;
+    currency: string;
+  }): Promise<PaymentChargeResult>;
+}
 
 @Injectable()
 export class SubscriptionService {
@@ -25,7 +47,55 @@ export class SubscriptionService {
     private readonly subscriptionRepository: Repository<PatientSubscription>,
     @InjectRepository(Billing)
     private readonly billingRepository: Repository<Billing>,
+    private readonly auditService: AuditService,
   ) {}
+
+  /**
+   * Renewal charging is gated behind a feature flag that defaults to off.
+   * Unless explicitly enabled via SUBSCRIPTION_RENEWAL_CHARGING_ENABLED=true,
+   * renewals are left PENDING and no subscription is suspended.
+   */
+  isRenewalChargingEnabled(): boolean {
+    return process.env.SUBSCRIPTION_RENEWAL_CHARGING_ENABLED === 'true';
+  }
+
+  /**
+   * Charge a renewal through the provided gateway. Returns 'unavailable' when
+   * charging is disabled or no gateway is configured, so callers can leave the
+   * payment PENDING instead of fabricating success/failure.
+   */
+  async chargeRenewal(
+    gateway: PaymentGateway | null | undefined,
+    params: {
+      subscriptionId: string;
+      patientId: string;
+      amount: number;
+      currency: string;
+    },
+  ): Promise<PaymentChargeResult> {
+    if (!this.isRenewalChargingEnabled()) {
+      this.logger.warn(
+        `Renewal charging disabled; leaving payment PENDING for subscription ${params.subscriptionId}`,
+      );
+      return { status: 'unavailable', reason: 'renewal charging disabled' };
+    }
+
+    if (!gateway) {
+      this.logger.warn(
+        `No payment gateway configured; leaving payment PENDING for subscription ${params.subscriptionId}`,
+      );
+      return { status: 'unavailable', reason: 'no payment gateway configured' };
+    }
+
+    try {
+      return await gateway.charge(params);
+    } catch (error) {
+      this.logger.error(
+        `Payment gateway error for subscription ${params.subscriptionId}: ${(error as Error).message}`,
+      );
+      return { status: 'unavailable', reason: (error as Error).message };
+    }
+  }
 
   // Subscription Plan Management
 
@@ -263,146 +333,180 @@ export class SubscriptionService {
     subscription.currentPrice = newPlan.price;
     subscription.currency = newPlan.currency;
 
-    if (changeDto.prorate) {
-      subscription.currentPeriodEnd = this.calculatePeriodEnd(effectiveDate, newPlan.cadence);
-    }
-
-    subscription.nextBillingDate = subscription.currentPeriodEnd;
-
     return this.subscriptionRepository.save(subscription);
   }
+
+  // Subscription Lifecycle Management
 
   async cancelSubscription(
     subscriptionId: string,
     reason?: string,
     immediate = false,
+    tenantId?: string,
   ): Promise<PatientSubscription> {
-    const subscription = await this.findSubscriptionById(subscriptionId);
+    const subscription = await this.findSubscriptionForTenant(subscriptionId, tenantId);
 
-    if (subscription.status === SubscriptionStatus.CANCELLED) {
-      throw new BadRequestException('Subscription is already cancelled');
+    const cancellableStatuses: SubscriptionStatus[] = [
+      SubscriptionStatus.ACTIVE,
+      SubscriptionStatus.SUSPENDED,
+    ];
+
+    if (!cancellableStatuses.includes(subscription.status)) {
+      throw new BadRequestException(
+        `Cannot cancel subscription in status '${subscription.status}'`,
+      );
     }
 
-    subscription.status = SubscriptionStatus.CANCELLED;
-    subscription.cancelledAt = new Date();
-    subscription.cancellationReason = reason || 'Cancelled by user';
-    subscription.autoRenew = false;
+    const previousStatus = subscription.status;
+    const now = new Date();
 
     if (immediate) {
-      subscription.endDate = new Date();
-      subscription.currentPeriodEnd = new Date();
+      subscription.status = SubscriptionStatus.CANCELLED;
+      subscription.autoRenew = false;
+      subscription.cancelledAt = now;
+      subscription.endDate = now;
+      subscription.nextBillingDate = null;
     } else {
+      subscription.autoRenew = false;
+      subscription.cancelledAt = now;
       subscription.endDate = subscription.currentPeriodEnd;
+      subscription.nextBillingDate = null;
     }
 
-    return this.subscriptionRepository.save(subscription);
+    subscription.cancellationReason = reason ?? null;
+
+    const saved = await this.subscriptionRepository.save(subscription);
+
+    await this.recordLifecycleAudit('subscription.cancelled', saved, tenantId, {
+      previousStatus,
+      newStatus: saved.status,
+      immediate,
+      reason: reason ?? null,
+      endDate: saved.endDate,
+    });
+
+    return saved;
   }
 
-  async suspendSubscription(subscriptionId: string, reason?: string): Promise<PatientSubscription> {
-    const subscription = await this.findSubscriptionById(subscriptionId);
+  async suspendSubscription(
+    subscriptionId: string,
+    reason?: string,
+    tenantId?: string,
+  ): Promise<PatientSubscription> {
+    const subscription = await this.findSubscriptionForTenant(subscriptionId, tenantId);
 
-    if (subscription.status === SubscriptionStatus.SUSPENDED) {
-      throw new BadRequestException('Subscription is already suspended');
+    if (subscription.status !== SubscriptionStatus.ACTIVE) {
+      throw new BadRequestException(
+        `Cannot suspend subscription in status '${subscription.status}'; only ACTIVE subscriptions can be suspended`,
+      );
     }
+
+    const previousStatus = subscription.status;
 
     subscription.status = SubscriptionStatus.SUSPENDED;
-    subscription.metadata = {
-      ...subscription.metadata,
-      suspensionReason: reason || 'Payment failure threshold exceeded',
-      suspendedAt: new Date().toISOString(),
-    };
+    subscription.suspensionReason = reason ?? null;
+    subscription.suspendedAt = new Date();
 
-    return this.subscriptionRepository.save(subscription);
+    const saved = await this.subscriptionRepository.save(subscription);
+
+    await this.recordLifecycleAudit('subscription.suspended', saved, tenantId, {
+      previousStatus,
+      newStatus: saved.status,
+      reason: reason ?? null,
+    });
+
+    return saved;
   }
 
-  async reactivateSubscription(subscriptionId: string): Promise<PatientSubscription> {
-    const subscription = await this.findSubscriptionById(subscriptionId);
+  async reactivateSubscription(
+    subscriptionId: string,
+    tenantId?: string,
+  ): Promise<PatientSubscription> {
+    const subscription = await this.findSubscriptionForTenant(subscriptionId, tenantId);
 
     if (subscription.status !== SubscriptionStatus.SUSPENDED) {
-      throw new BadRequestException('Only suspended subscriptions can be reactivated');
+      throw new BadRequestException(
+        `Cannot reactivate subscription in status '${subscription.status}'; only SUSPENDED subscriptions can be reactivated`,
+      );
     }
 
-    subscription.status = SubscriptionStatus.ACTIVE;
-    subscription.consecutiveFailedPayments = 0;
-    subscription.nextBillingDate = new Date();
+    const previousStatus = subscription.status;
 
-    return this.subscriptionRepository.save(subscription);
+    subscription.status = SubscriptionStatus.ACTIVE;
+    subscription.suspensionReason = null;
+    subscription.suspendedAt = null;
+
+    const saved = await this.subscriptionRepository.save(subscription);
+
+    await this.recordLifecycleAudit('subscription.reactivated', saved, tenantId, {
+      previousStatus,
+      newStatus: saved.status,
+    });
+
+    return saved;
   }
 
-  // Helper Methods
+  private async findSubscriptionForTenant(
+    subscriptionId: string,
+    tenantId?: string,
+  ): Promise<PatientSubscription> {
+    const where: FindOptionsWhere<PatientSubscription> = { id: subscriptionId };
 
-  private calculatePeriodEnd(startDate: Date, cadence: SubscriptionCadence): Date {
-    const endDate = new Date(startDate);
+    if (tenantId) {
+      where.tenantId = tenantId;
+    }
+
+    const subscription = await this.subscriptionRepository.findOne({
+      where,
+      relations: ['plan'],
+    });
+
+    if (!subscription) {
+      throw new NotFoundException(`Subscription with ID ${subscriptionId} not found`);
+    }
+
+    return subscription;
+  }
+
+  private async recordLifecycleAudit(
+    action: string,
+    subscription: PatientSubscription,
+    tenantId: string | undefined,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      await this.auditService.log({
+        action,
+        entityType: 'PatientSubscription',
+        entityId: subscription.id,
+        tenantId: tenantId ?? subscription.tenantId,
+        patientId: subscription.patientId,
+        details,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to record audit log for ${action} on subscription ${subscription.id}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  private calculatePeriodEnd(start: Date, cadence: SubscriptionCadence): Date {
+    const end = new Date(start);
 
     switch (cadence) {
       case SubscriptionCadence.MONTHLY:
-        endDate.setMonth(endDate.getMonth() + 1);
+        end.setMonth(end.getMonth() + 1);
         break;
       case SubscriptionCadence.QUARTERLY:
-        endDate.setMonth(endDate.getMonth() + 3);
+        end.setMonth(end.getMonth() + 3);
         break;
       case SubscriptionCadence.ANNUAL:
-        endDate.setFullYear(endDate.getFullYear() + 1);
+        end.setFullYear(end.getFullYear() + 1);
         break;
+      default:
+        end.setMonth(end.getMonth() + 1);
     }
 
-    return endDate;
-  }
-
-  async getSubscriptionsDueForRenewal(): Promise<PatientSubscription[]> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    return this.subscriptionRepository.find({
-      where: {
-        status: SubscriptionStatus.ACTIVE,
-        nextBillingDate: Between(today, today),
-      },
-      relations: ['plan'],
-    });
-  }
-
-  async incrementFailedPaymentCount(subscriptionId: string): Promise<PatientSubscription> {
-    const subscription = await this.findSubscriptionById(subscriptionId);
-
-    subscription.consecutiveFailedPayments += 1;
-
-    if (subscription.consecutiveFailedPayments >= subscription.maxFailedPaymentsBeforeSuspension) {
-      subscription.status = SubscriptionStatus.SUSPENDED;
-      subscription.metadata = {
-        ...subscription.metadata,
-        suspensionReason: 'Maximum failed payment threshold exceeded',
-        suspendedAt: new Date().toISOString(),
-      };
-    } else {
-      subscription.status = SubscriptionStatus.PAST_DUE;
-    }
-
-    return this.subscriptionRepository.save(subscription);
-  }
-
-  async resetFailedPaymentCount(subscriptionId: string): Promise<PatientSubscription> {
-    const subscription = await this.findSubscriptionById(subscriptionId);
-
-    subscription.consecutiveFailedPayments = 0;
-
-    if (subscription.status === SubscriptionStatus.PAST_DUE || subscription.status === SubscriptionStatus.SUSPENDED) {
-      subscription.status = SubscriptionStatus.ACTIVE;
-    }
-
-    return this.subscriptionRepository.save(subscription);
-  }
-
-  async updateNextBillingDate(subscriptionId: string): Promise<PatientSubscription> {
-    const subscription = await this.findSubscriptionById(subscriptionId);
-
-    const nextPeriodStart = new Date(subscription.currentPeriodEnd);
-    const nextPeriodEnd = this.calculatePeriodEnd(nextPeriodStart, subscription.cadence);
-
-    subscription.currentPeriodStart = nextPeriodStart;
-    subscription.currentPeriodEnd = nextPeriodEnd;
-    subscription.nextBillingDate = nextPeriodEnd;
-
-    return this.subscriptionRepository.save(subscription);
+    return end;
   }
 }

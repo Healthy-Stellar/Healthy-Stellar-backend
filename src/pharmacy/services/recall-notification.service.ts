@@ -6,6 +6,24 @@ import { DrugRecall } from '../entities/drug-recall.entity';
 import { RecallImpactReport, NotificationStatus } from '../entities/recall-impact-report.entity';
 import { NotificationsService } from '../../notifications/services/notifications.service';
 
+/** Prescription statuses that are no longer active and therefore not affected by a recall. */
+export const INACTIVE_PRESCRIPTION_STATUSES = ['cancelled', 'expired', 'dispensed'];
+
+/** The prescriber of record: `prescriberId`, falling back to the legacy `providerId`. */
+export function prescriberOf(rx: Pick<Prescription, 'prescriberId' | 'providerId'>): string | null {
+  return rx.prescriberId ?? rx.providerId ?? null;
+}
+
+export interface RecallNotificationOptions {
+  /** Prescriptions already resolved by the caller; queried when omitted. */
+  prescriptions?: Prescription[];
+  /**
+   * Whether patients are notified (DrugRecall.requiresPatientNotification).
+   * Prescribers are always notified. Defaults to true.
+   */
+  notifyPatients?: boolean;
+}
+
 /**
  * RecallNotificationService
  *
@@ -35,10 +53,14 @@ export class RecallNotificationService {
     private readonly notificationsService: NotificationsService,
   ) {}
 
-  async notifyAffectedParties(recall: DrugRecall): Promise<void> {
+  async notifyAffectedParties(
+    recall: DrugRecall,
+    options: RecallNotificationOptions = {},
+  ): Promise<void> {
     this.logger.log(`Starting recall notifications for ${recall.id} (${recall.recallNumber})`);
 
-    const prescriptions = await this.findAffectedPrescriptions(recall);
+    const notifyPatients = options.notifyPatients ?? true;
+    const prescriptions = options.prescriptions ?? (await this.findAffectedPrescriptions(recall));
 
     if (prescriptions.length === 0) {
       this.logger.log(`No active prescriptions found for recall ${recall.id}`);
@@ -47,9 +69,11 @@ export class RecallNotificationService {
 
     this.logger.log(`${prescriptions.length} affected prescription(s) for recall ${recall.id}`);
 
-    const reports = await this.upsertImpactReports(recall, prescriptions);
+    const reports = await this.upsertImpactReports(recall, prescriptions, notifyPatients);
 
-    await this.notifyPatients(recall, reports);
+    if (notifyPatients) {
+      await this.notifyPatients(recall, reports);
+    }
     await this.notifyPrescribers(recall, reports);
 
     const uniquePatients = new Set(reports.map((r) => r.patientId));
@@ -68,13 +92,16 @@ export class RecallNotificationService {
     return this.prescriptionRepo
       .createQueryBuilder('rx')
       .where('rx.drugId = :drugId', { drugId: recall.drugId })
-      .andWhere("rx.status NOT IN ('cancelled', 'expired', 'dispensed')")
+      .andWhere('rx.status NOT IN (:...inactiveStatuses)', {
+        inactiveStatuses: INACTIVE_PRESCRIPTION_STATUSES,
+      })
       .getMany();
   }
 
   private async upsertImpactReports(
     recall: DrugRecall,
     prescriptions: Prescription[],
+    notifyPatients: boolean,
   ): Promise<RecallImpactReport[]> {
     const reports: RecallImpactReport[] = [];
 
@@ -88,13 +115,16 @@ export class RecallNotificationService {
         continue;
       }
 
+      const prescriberId = prescriberOf(rx);
       const report = this.impactReportRepo.create({
         recallId: recall.id,
         prescriptionId: rx.id,
         patientId: rx.patientId,
-        prescriberId: rx.providerId ?? null,
-        patientNotificationStatus: NotificationStatus.PENDING,
-        prescriberNotificationStatus: rx.providerId
+        prescriberId,
+        patientNotificationStatus: notifyPatients
+          ? NotificationStatus.PENDING
+          : NotificationStatus.SKIPPED,
+        prescriberNotificationStatus: prescriberId
           ? NotificationStatus.PENDING
           : NotificationStatus.SKIPPED,
         patientNotifiedAt: null,
@@ -114,7 +144,12 @@ export class RecallNotificationService {
     reports: RecallImpactReport[],
   ): Promise<void> {
     for (const report of reports) {
-      if (report.patientNotificationStatus === NotificationStatus.SENT) continue;
+      if (
+        report.patientNotificationStatus === NotificationStatus.SENT ||
+        report.patientNotificationStatus === NotificationStatus.SKIPPED
+      ) {
+        continue;
+      }
 
       try {
         await this.notificationsService.sendPatientEmailNotification(
@@ -161,7 +196,7 @@ export class RecallNotificationService {
       const patientIds = [...new Set(pending.map((r) => r.patientId))];
 
       try {
-        await this.notificationsService.sendPatientEmailNotification(
+        await this.notificationsService.sendProviderEmailNotification(
           prescriberId,
           `HIGH PRIORITY: Drug Recall Alert — ${recall.recallNumber}`,
           this.buildPrescriberMessage(recall, patientIds),

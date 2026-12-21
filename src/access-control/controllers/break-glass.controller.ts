@@ -17,26 +17,53 @@ import {
   ApiResponse,
   ApiBearerAuth,
 } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { Request } from 'express';
 import { BreakGlassService } from '../services/break-glass.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/entities/user.entity';
+import {
+  IsEnum,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
-class GrantBreakGlassDto {
+export class GrantBreakGlassDto {
+  @IsUUID()
+  @IsNotEmpty()
   patientId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(10)
+  @MaxLength(2000)
   justification: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
   clinicalContext?: string;
 }
 
-class ReviewBreakGlassDto {
+export class ReviewBreakGlassDto {
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(1)
+  @MaxLength(2000)
   reviewNotes: string;
+
+  @IsEnum(['approved', 'denied'])
   outcome: 'approved' | 'denied';
 }
 
 @ApiTags('Break-Glass Access')
-@ApiBearerAuth()
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard)
 @Controller('access/break-glass')
 export class BreakGlassController {

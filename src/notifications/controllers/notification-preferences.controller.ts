@@ -1,11 +1,12 @@
 import { Body, Controller, Get, Param, Put, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { NotificationPreferenceCenterService } from '../services/notification-preference-center.service';
 import { UpdateCategoryPreferenceDto, CategoryPreferenceResponseDto } from '../dto/notification-category-preference.dto';
 
 @ApiTags('Notification Preferences')
-@ApiBearerAuth('medical-auth')
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard)
 @Controller('notifications/preferences')
 export class NotificationPreferencesController {
@@ -18,7 +19,7 @@ export class NotificationPreferencesController {
   })
   @ApiResponse({ status: 200, description: 'Preferences retrieved', type: [CategoryPreferenceResponseDto] })
   async getPreferences(@Req() req: any) {
-    return this.preferenceCenter.getPreferences(req.user.id);
+    return this.preferenceCenter.getPreferences(req.user.userId);
   }
 
   @Put(':category')
@@ -33,6 +34,6 @@ export class NotificationPreferencesController {
     @Param('category') category: string,
     @Body() dto: UpdateCategoryPreferenceDto,
   ) {
-    return this.preferenceCenter.updateCategoryPreference(req.user.id, category, dto);
+    return this.preferenceCenter.updateCategoryPreference(req.user.userId, category, dto);
   }
 }

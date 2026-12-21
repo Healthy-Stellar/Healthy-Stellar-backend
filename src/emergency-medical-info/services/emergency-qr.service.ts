@@ -54,7 +54,7 @@ export class EmergencyQrService {
   }
 
   /** Opt a patient in (or rotate their token if overdue) and return the signed payload URL */
-  async generateOptIn(patientId: string, callerId?: string): Promise<{ verifyUrl: string; issuedAt: string }> {
+  async generateOptIn(patientId: string, callerId?: string | null): Promise<{ verifyUrl: string; issuedAt: string }> {
     this.assertOwnership(patientId, callerId);
     const record = await this.findRecord(patientId);
 
@@ -78,7 +78,7 @@ export class EmergencyQrService {
   }
 
   /** Opt a patient out and invalidate their token */
-  async revokeOptIn(patientId: string, callerId?: string): Promise<void> {
+  async revokeOptIn(patientId: string, callerId?: string | null): Promise<void> {
     this.assertOwnership(patientId, callerId);
     const record = await this.findRecord(patientId);
     record.qrOptIn = false;
@@ -88,7 +88,7 @@ export class EmergencyQrService {
   }
 
   /** Return a PNG buffer of the QR code for download */
-  async downloadPng(patientId: string, callerId?: string): Promise<Buffer> {
+  async downloadPng(patientId: string, callerId?: string | null): Promise<Buffer> {
     this.assertOwnership(patientId, callerId);
     const record = await this.findRecord(patientId);
 
@@ -134,7 +134,26 @@ export class EmergencyQrService {
         throw new UnauthorizedException('QR signature invalid');
       }
 
-      return { patientId: payload.patientId!, ...payload.data, metadata: payload.metadata };
+      const issuedAtMs = payload.issuedAt ? Date.parse(payload.issuedAt) : Number.NaN;
+      if (Number.isNaN(issuedAtMs) || Date.now() - issuedAtMs >= QR_ROTATION_MS) {
+        throw new BadRequestException(
+          'QR code has expired (30-day rotation). Please generate a new one.',
+        );
+      }
+
+      const record = await this.repo.findOne({ where: { qrToken: payload.token } });
+      if (!record || !record.qrOptIn || (payload.patientId && record.patientId !== payload.patientId)) {
+        throw new NotFoundException('QR code not found or patient has opted out');
+      }
+
+      this.enforceRotation(record);
+
+      const currentPayload = await this.buildPayload(record);
+      return {
+        patientId: record.patientId,
+        ...currentPayload.data,
+        metadata: currentPayload.metadata,
+      };
     }
 
     const record = await this.repo.findOne({ where: { qrToken: input } });
@@ -155,7 +174,7 @@ export class EmergencyQrService {
    * emergency QR code. Without this check any authenticated user could rotate,
    * revoke, or download another patient's emergency QR (life-safety impact).
    */
-  private assertOwnership(patientId: string, callerId?: string): void {
+  private assertOwnership(patientId: string, callerId?: string | null): void {
     if (!callerId || callerId !== patientId) {
       throw new ForbiddenException(
         'You are not authorized to manage this patient\'s emergency QR code',

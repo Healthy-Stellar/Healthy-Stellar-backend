@@ -2,22 +2,23 @@ import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards } from 
 import { HospitalRegistryService } from '../services/hospital-registry.service';
 import { CreateHospitalRegistryDto, UpdateHospitalRegistryDto } from '../dto/hospital-registry.dto';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/entities/user.entity';
 
 @ApiTags('hospital-registry')
-@ApiBearerAuth()
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('hospital-registry')
 export class HospitalRegistryController {
   constructor(private readonly service: HospitalRegistryService) {}
 
   @Post()
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @Roles(UserRole.SUPER_ADMIN)
   create(@Body() dto: CreateHospitalRegistryDto, @Req() req: any) {
-    return this.service.create(dto, req.user?.userId ?? req.user?.id ?? 'system');
+    return this.service.create(dto, req.user?.userId ?? 'system');
   }
 
   @Get()
@@ -41,12 +42,12 @@ export class HospitalRegistryController {
   @Put(':id')
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   update(@Param('id') id: string, @Body() dto: UpdateHospitalRegistryDto, @Req() req: any) {
-    return this.service.update(id, dto, req.user?.userId ?? req.user?.id ?? 'system');
+    return this.service.update(id, dto, req.user?.userId ?? 'system', req.user);
   }
 
   @Delete(':id')
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   remove(@Param('id') id: string, @Req() req: any) {
-    return this.service.remove(id, req.user?.userId ?? req.user?.id ?? 'system');
+    return this.service.remove(id, req.user?.userId ?? 'system', req.user);
   }
 }

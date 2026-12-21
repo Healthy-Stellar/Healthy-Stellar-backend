@@ -12,6 +12,7 @@ import {
   ParseIntPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { QualityControlService } from '../services/quality-control.service';
 import { CreateQualityControlDto } from '../dto/create-quality-control.dto';
 import { QCType, QCResult } from '../entities/quality-control-log.entity';
@@ -19,7 +20,7 @@ import { QCType, QCResult } from '../entities/quality-control-log.entity';
 @ApiTags('Laboratory - Quality Control')
 @Controller('laboratory/qc')
 // @UseGuards(JwtAuthGuard, RolesGuard)
-// @ApiBearerAuth()
+// @ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 export class QualityControlController {
   constructor(private readonly qcService: QualityControlService) {}
 
@@ -27,7 +28,7 @@ export class QualityControlController {
   @ApiOperation({ summary: 'Log QC activity' })
   @ApiResponse({ status: 201, description: 'QC log created successfully' })
   create(@Body() createDto: CreateQualityControlDto, @Request() req: any) {
-    const userId = req.user?.id || 'system';
+    const userId = req.user?.userId || 'system';
     return this.qcService.create(createDto, userId);
   }
 
@@ -100,7 +101,7 @@ export class QualityControlController {
     @Body() updateDto: Partial<CreateQualityControlDto>,
     @Request() req: any,
   ) {
-    const userId = req.user?.id || 'system';
+    const userId = req.user?.userId || 'system';
     return this.qcService.update(id, updateDto, userId);
   }
 }

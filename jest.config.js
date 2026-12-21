@@ -3,8 +3,16 @@ module.exports = {
   projects: [
     {
       displayName: 'unit',
-      testMatch: ['<rootDir>/src/**/*.spec.ts'],
-      moduleFileExtensions: ['js', 'json', 'ts'],
+      testMatch: [
+        '<rootDir>/src/**/*.spec.ts',
+        '<rootDir>/test/unit/**/*.spec.ts',
+        '<rootDir>/test/security/**/*.spec.ts',
+        '<rootDir>/test/auth/**/*.spec.ts',
+        '<rootDir>/test/envelope-encryption.service.spec.ts',
+        '<rootDir>/test/kek-rotation.service.spec.ts',
+        '<rootDir>/test/rate-limiting.spec.ts',
+      ],
+      moduleFileExtensions: ['ts', 'js', 'json'],
       rootDir: '.',
       transform: {
         '^.+\\.(t|j)s$': 'ts-jest',
@@ -46,9 +54,60 @@ module.exports = {
       },
     },
     {
+      displayName: 'integration',
+      testMatch: [
+        '<rootDir>/test/integration/**/*.spec.ts',
+        '<rootDir>/test/stellar.integration.spec.ts',
+      ],
+      moduleFileExtensions: ['ts', 'js', 'json'],
+      rootDir: '.',
+      transform: {
+        '^.+\\.(t|j)s$': 'ts-jest',
+      },
+      testEnvironment: 'node',
+      moduleNameMapper: {
+        '^@/(.*)$': '<rootDir>/src/$1',
+        '^@test/(.*)$': '<rootDir>/test/$1',
+        '^uuid$': 'uuid',
+        '^@nestjs/bullmq$': '<rootDir>/test/__mocks__/@nestjs/bullmq.js',
+        '^ipfs-http-client$': '<rootDir>/test/__mocks__/ipfs-http-client.js',
+        '^bull$': '<rootDir>/test/__mocks__/bull.js',
+        '^@nestjs-modules/mailer$': '<rootDir>/test/__mocks__/@nestjs-modules/mailer.js',
+      },
+      setupFilesAfterEnv: ['<rootDir>/test/setup-unit.ts'],
+      globals: {
+        'ts-jest': {
+          isolatedModules: true,
+        },
+      },
+    },
+    {
+      displayName: 'database',
+      testMatch: [
+        '<rootDir>/test/migrations/**/*.spec.ts',
+        '<rootDir>/test/performance/**/*.spec.ts',
+      ],
+      moduleFileExtensions: ['ts', 'js', 'json'],
+      rootDir: '.',
+      transform: {
+        '^.+\\.(t|j)s$': 'ts-jest',
+      },
+      testEnvironment: 'node',
+      moduleNameMapper: {
+        '^@/(.*)$': '<rootDir>/src/$1',
+        '^@test/(.*)$': '<rootDir>/test/$1',
+      },
+      globals: {
+        'ts-jest': {
+          isolatedModules: true,
+        },
+      },
+      testTimeout: 60000,
+    },
+    {
       displayName: 'compliance',
       testMatch: ['<rootDir>/test/compliance/**/*.spec.ts'],
-      moduleFileExtensions: ['js', 'json', 'ts'],
+      moduleFileExtensions: ['ts', 'js', 'json'],
       rootDir: '.',
       transform: {
         '^.+\\.(t|j)s$': 'ts-jest',
@@ -68,7 +127,7 @@ module.exports = {
     {
       displayName: 'e2e',
       testMatch: ['<rootDir>/test/**/*.e2e-spec.ts'],
-      moduleFileExtensions: ['js', 'json', 'ts'],
+      moduleFileExtensions: ['ts', 'js', 'json'],
       rootDir: '.',
       transform: {
         '^.+\\.(t|j)s$': 'ts-jest',
@@ -77,6 +136,8 @@ module.exports = {
       moduleNameMapper: {
         '^@/(.*)$': '<rootDir>/src/$1',
         '^@test/(.*)$': '<rootDir>/test/$1',
+        // @nestjs/bullmq is not a declared dependency; use the same mock as the unit project.
+        '^@nestjs/bullmq$': '<rootDir>/test/__mocks__/@nestjs/bullmq.js',
       },
       setupFilesAfterEnv: ['<rootDir>/test/setup-e2e.ts'],
       globalSetup: '<rootDir>/test/global-setup.ts',

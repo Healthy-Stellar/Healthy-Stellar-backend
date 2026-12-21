@@ -10,15 +10,7 @@ import { HospitalRegistry } from '../entities/hospital-registry.entity';
 import { MedicalRecordsService } from '../../medical-records/services/medical-records.service';
 import { AccessControlService } from '../../access-control/services/access-control.service';
 import { NotificationsService } from '../../notifications/services/notifications.service';
-import { StellarContractService } from '../../blockchain/stellar-contract.service';
-
-jest.mock('../../medical-records/services/medical-records.service', () => ({
-  MedicalRecordsService: class MedicalRecordsService {},
-}));
-
-jest.mock('../../access-control/services/access-control.service', () => ({
-  AccessControlService: class AccessControlService {},
-}));
+import { StellarService } from '../../stellar/services/stellar.service';
 
 describe('TransferService', () => {
   let service: TransferService;
@@ -81,12 +73,8 @@ describe('TransferService', () => {
           provide: NotificationsService,
           useValue: { emitRecordUploaded: jest.fn() },
         },
-        {
-          provide: StellarContractService,
-          useValue: {
-            anchorRecord: jest.fn().mockResolvedValue({ txHash: 'stellar-tx-abc' }),
-          },
-        },
+        { provide: StellarService, useValue: { invokeContract: jest.fn() } },
+        { provide: ConfigService, useValue: { get: jest.fn() } },
       ],
     }).compile();
 
@@ -101,7 +89,7 @@ describe('TransferService', () => {
     it('completes the transfer when sharing and revocation succeed', async () => {
       mockTransferRepository.findOne.mockResolvedValue(pendingTransfer());
 
-      const result = await service.acceptTransfer('transfer-1', { acceptedBy: 'user-1' });
+      const result = await service.acceptTransfer('transfer-1', { acceptedBy: 'user-1' }, 'hospital-to', 'user-1');
 
       expect(result.status).toBe(TransferStatus.COMPLETED);
       expect(medicalRecordsService.shareWithHospital).toHaveBeenCalledTimes(2);
@@ -151,9 +139,9 @@ describe('TransferService', () => {
       mockTransferRepository.findOne.mockResolvedValue(pendingTransfer());
       medicalRecordsService.shareWithHospital.mockRejectedValueOnce(new Error('IPFS unavailable'));
 
-      await expect(service.acceptTransfer('transfer-1', { acceptedBy: 'user-1' })).rejects.toThrow(
-        'IPFS unavailable',
-      );
+      await expect(
+        service.acceptTransfer('transfer-1', { acceptedBy: 'user-1' }, 'hospital-to', 'user-1'),
+      ).rejects.toThrow('IPFS unavailable');
 
       expect(accessControlService.revokeAccessByPatient).not.toHaveBeenCalled();
       expect(mockManager.save).not.toHaveBeenCalled();
@@ -165,9 +153,9 @@ describe('TransferService', () => {
         new Error('access-control unavailable'),
       );
 
-      await expect(service.acceptTransfer('transfer-1', { acceptedBy: 'user-1' })).rejects.toThrow(
-        'access-control unavailable',
-      );
+      await expect(
+        service.acceptTransfer('transfer-1', { acceptedBy: 'user-1' }, 'hospital-to', 'user-1'),
+      ).rejects.toThrow('access-control unavailable');
 
       expect(mockManager.save).not.toHaveBeenCalled();
     });

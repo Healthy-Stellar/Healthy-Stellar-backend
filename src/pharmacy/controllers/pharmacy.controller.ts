@@ -12,6 +12,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { CreateDrugDto, FillPrescriptionDto } from '../dto/pharmacy.dto';
 import { CreatePrescriptionDto } from '../dto/create-prescription.dto';
 import { DispensePrescriptionRequestDto } from '../dto/dispense-prescription-request.dto';
@@ -23,7 +24,7 @@ import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/entities/user.entity';
 
 @ApiTags('Pharmacy Management')
-@ApiBearerAuth('medical-auth')
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('pharmacy')
 export class PharmacyController {
@@ -86,7 +87,7 @@ export class PharmacyController {
   @ApiResponse({ status: 403, description: "Prescribing doctor's license is not active" })
   @ApiResponse({ status: 422, description: 'Blocked by a critical drug interaction' })
   async createPrescription(@Body() dto: CreatePrescriptionDto, @Req() req: any) {
-    dto.prescriberId = req.user.id;
+    dto.prescriberId = req.user.userId;
     return this.prescriptionService.create(dto);
   }
 
@@ -97,7 +98,7 @@ export class PharmacyController {
   })
   @ApiResponse({ status: 200, description: 'Prescriptions retrieved' })
   async getPatientPrescriptions(@Param('patientId') patientId: string, @Req() req: any) {
-    if (req.user.role === UserRole.PATIENT && req.user.id !== patientId) {
+    if (req.user.role === UserRole.PATIENT && req.user.userId !== patientId) {
       throw new ForbiddenException('Patients may only access their own prescriptions');
     }
     return this.prescriptionService.getPatientPrescriptions(patientId);
@@ -131,7 +132,7 @@ export class PharmacyController {
     @Body() dto: DispensePrescriptionRequestDto,
     @Req() req: any,
   ) {
-    dto.pharmacistId = req.user.id;
+    dto.pharmacistId = req.user.userId;
     return this.prescriptionService.dispensePrescription(id, dto);
   }
 

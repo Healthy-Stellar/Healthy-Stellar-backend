@@ -1,8 +1,8 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { MoreThanOrEqual, Repository } from 'typeorm';
+import { In, IsNull, MoreThan, MoreThanOrEqual, Not, Repository } from 'typeorm';
 import { NotificationsService } from '../notifications/services/notifications.service';
-import { InfectionCase } from './entities/infection-case.entity';
+import { InfectionCase, InfectionStatus } from './entities/infection-case.entity';
 import { OutbreakThreshold } from './entities/outbreak-threshold.entity';
 import { OutbreakAlert, OutbreakAlertStatus } from './entities/outbreak-alert.entity';
 import { CreateOutbreakThresholdDto } from './dto/create-outbreak-threshold.dto';
@@ -12,8 +12,11 @@ export interface ThresholdEvaluationResult {
   threshold: OutbreakThreshold;
   observedCount: number;
   alertCreated: OutbreakAlert | null;
-  skippedReason?: 'below_threshold' | 'already_active';
+  skippedReason?: 'below_threshold' | 'already_active' | 'resolved_no_new_cases';
 }
+
+// Only live cases count toward an outbreak; RESOLVED and DECEASED cases do not.
+const COUNTED_CASE_STATUSES = [InfectionStatus.ACTIVE, InfectionStatus.CONFIRMED];
 
 /**
  * Configures per-pathogen/per-ward outbreak thresholds, evaluates them on a
@@ -36,9 +39,10 @@ export class OutbreakAlertsService {
 
   // ---- Threshold configuration ----
 
-  async createThreshold(dto: CreateOutbreakThresholdDto): Promise<OutbreakThreshold> {
+  async createThreshold(dto: CreateOutbreakThresholdDto, tenantId: string): Promise<OutbreakThreshold> {
     const threshold = this.thresholdRepository.create({
       ...dto,
+      tenantId,
       windowMinutes: dto.windowMinutes ?? 1440,
       isActive: dto.isActive ?? true,
       notifyEmails: dto.notifyEmails ?? null,
@@ -47,12 +51,12 @@ export class OutbreakAlertsService {
     return this.thresholdRepository.save(threshold);
   }
 
-  async findAllThresholds(): Promise<OutbreakThreshold[]> {
-    return this.thresholdRepository.find();
+  async findAllThresholds(tenantId: string): Promise<OutbreakThreshold[]> {
+    return this.thresholdRepository.find({ where: { tenantId } });
   }
 
-  async findOneThreshold(id: string): Promise<OutbreakThreshold> {
-    const threshold = await this.thresholdRepository.findOne({ where: { id } });
+  async findOneThreshold(id: string, tenantId: string): Promise<OutbreakThreshold> {
+    const threshold = await this.thresholdRepository.findOne({ where: { id, tenantId } });
     if (!threshold) {
       throw new NotFoundException(`Outbreak threshold with ID ${id} not found`);
     }
@@ -62,22 +66,23 @@ export class OutbreakAlertsService {
   async updateThreshold(
     id: string,
     dto: UpdateOutbreakThresholdDto,
+    tenantId: string,
   ): Promise<OutbreakThreshold> {
-    await this.thresholdRepository.update(id, dto);
-    return this.findOneThreshold(id);
+    await this.thresholdRepository.update({ id, tenantId }, dto);
+    return this.findOneThreshold(id, tenantId);
   }
 
   // ---- Alert dashboard ----
 
-  async findActiveAlerts(): Promise<OutbreakAlert[]> {
+  async findActiveAlerts(tenantId: string): Promise<OutbreakAlert[]> {
     return this.alertRepository.find({
-      where: { status: OutbreakAlertStatus.ACTIVE },
+      where: { status: OutbreakAlertStatus.ACTIVE, tenantId },
       order: { triggeredAt: 'DESC' },
     });
   }
 
-  async resolveAlert(id: string): Promise<OutbreakAlert> {
-    const alert = await this.alertRepository.findOne({ where: { id } });
+  async resolveAlert(id: string, tenantId: string): Promise<OutbreakAlert> {
+    const alert = await this.alertRepository.findOne({ where: { id, tenantId } });
     if (!alert) {
       throw new NotFoundException(`Outbreak alert with ID ${id} not found`);
     }
@@ -89,13 +94,18 @@ export class OutbreakAlertsService {
   // ---- Threshold evaluation (invoked by the scheduled job) ----
 
   /**
-   * Evaluates every active threshold: counts InfectionCase rows for the
-   * threshold's pathogen+location within the trailing `windowMinutes`, and
-   * raises an alert if the count meets/exceeds the threshold AND no alert is
-   * already ACTIVE for that pathogen+location (deduplication).
+   * Evaluates every active threshold: counts ACTIVE/CONFIRMED InfectionCase rows
+   * for the threshold's pathogen+location within the trailing `windowMinutes`,
+   * and raises an alert if the count meets/exceeds the threshold AND no alert is
+   * already ACTIVE for that pathogen+location (deduplication). After a resolution,
+   * no new alert is raised until at least one new case is recorded after the
+   * resolved alert's `resolvedAt`.
    */
   async evaluateAllThresholds(): Promise<ThresholdEvaluationResult[]> {
-    const thresholds = await this.thresholdRepository.find({ where: { isActive: true } });
+    // Legacy thresholds with no tenant are not evaluated: they cannot be attributed to a tenant.
+    const thresholds = await this.thresholdRepository.find({
+      where: { isActive: true, tenantId: Not(IsNull()) },
+    });
     const results: ThresholdEvaluationResult[] = [];
 
     for (const threshold of thresholds) {
@@ -111,8 +121,10 @@ export class OutbreakAlertsService {
 
     const observedCount = await this.infectionCaseRepository.count({
       where: {
+        tenantId: threshold.tenantId,
         pathogen: threshold.pathogen,
         location: threshold.location,
+        status: In(COUNTED_CASE_STATUSES),
         detectionDate: MoreThanOrEqual(windowStart),
       },
     });
@@ -123,6 +135,7 @@ export class OutbreakAlertsService {
 
     const existingActiveAlert = await this.alertRepository.findOne({
       where: {
+        tenantId: threshold.tenantId,
         pathogen: threshold.pathogen,
         location: threshold.location,
         status: OutbreakAlertStatus.ACTIVE,
@@ -133,8 +146,42 @@ export class OutbreakAlertsService {
       return { threshold, observedCount, alertCreated: null, skippedReason: 'already_active' };
     }
 
+    // The windowed count can stay above threshold after an officer resolves an
+    // alert, so hold off until new cases are recorded after the resolution.
+    const lastResolvedAlert = await this.alertRepository.findOne({
+      where: {
+        tenantId: threshold.tenantId,
+        pathogen: threshold.pathogen,
+        location: threshold.location,
+        status: OutbreakAlertStatus.RESOLVED,
+      },
+      order: { resolvedAt: 'DESC' },
+    });
+
+    if (lastResolvedAlert?.resolvedAt) {
+      const newCasesSinceResolution = await this.infectionCaseRepository.count({
+        where: {
+          tenantId: threshold.tenantId,
+          pathogen: threshold.pathogen,
+          location: threshold.location,
+          status: In(COUNTED_CASE_STATUSES),
+          createdAt: MoreThan(lastResolvedAlert.resolvedAt),
+        },
+      });
+
+      if (newCasesSinceResolution === 0) {
+        return {
+          threshold,
+          observedCount,
+          alertCreated: null,
+          skippedReason: 'resolved_no_new_cases',
+        };
+      }
+    }
+
     const alert = await this.alertRepository.save(
       this.alertRepository.create({
+        tenantId: threshold.tenantId,
         thresholdId: threshold.id,
         pathogen: threshold.pathogen,
         location: threshold.location,

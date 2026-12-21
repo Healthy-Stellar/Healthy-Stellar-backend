@@ -4,7 +4,7 @@ import { AuditChainService } from './audit-chain.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
-import { UserRole } from '../../auth/enums/user-role.enum';
+import { UserRole } from '../../auth/entities/user.entity';
 
 /**
  * Maximum number of audit entries that may be verified in a single request.

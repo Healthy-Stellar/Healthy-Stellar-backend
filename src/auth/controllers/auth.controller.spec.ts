@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AuthController } from './auth.controller';
+import { ConfigService } from '@nestjs/config';
+import { MAILER_SERVICE } from '../../notifications/services/notifications.service';
 import { AuthService } from '../services/auth.service';
 import { AuthTokenService } from '../services/auth-token.service';
 import { SessionManagementService } from '../services/session-management.service';
@@ -29,6 +31,7 @@ const mockSession = {
   id: 'session-1',
   userId: 'user-1',
   isActive: true,
+  mfaVerified: false,
 };
 
 function buildMocks() {
@@ -37,6 +40,8 @@ function buildMocks() {
     logout: jest.fn().mockResolvedValue(undefined),
     register: jest.fn(),
     login: jest.fn(),
+    forgotPassword: jest.fn(),
+    resetPassword: jest.fn(),
   };
 
   const authTokenService = {
@@ -49,6 +54,7 @@ function buildMocks() {
   };
 
   const sessionManagementService = {
+    getRefreshableSession: jest.fn().mockResolvedValue(mockSession),
     refreshSession: jest.fn().mockResolvedValue(undefined),
     getUserSessions: jest.fn().mockResolvedValue([mockSession]),
     revokeSession: jest.fn().mockResolvedValue(undefined),
@@ -62,7 +68,15 @@ function buildMocks() {
 
   const mfaService = { isMfaEnabled: jest.fn().mockResolvedValue(false) };
 
-  return { authService, authTokenService, sessionManagementService, refreshTokenStore, mfaService };
+  const configService = {
+    get: jest.fn((key: string) =>
+      key === 'FRONTEND_URL' ? 'https://healthystellar.org' : undefined,
+    ),
+  };
+
+  const mailerService = { sendMail: jest.fn().mockResolvedValue(undefined) };
+
+  return { authService, authTokenService, sessionManagementService, refreshTokenStore, mfaService, configService, mailerService };
 }
 
 async function buildController(overrides: Partial<ReturnType<typeof buildMocks>> = {}) {
@@ -76,6 +90,8 @@ async function buildController(overrides: Partial<ReturnType<typeof buildMocks>>
       { provide: SessionManagementService, useValue: mocks.sessionManagementService },
       { provide: RefreshTokenStoreService, useValue: mocks.refreshTokenStore },
       { provide: MfaService, useValue: mocks.mfaService },
+      { provide: ConfigService, useValue: mocks.configService },
+      { provide: MAILER_SERVICE, useValue: mocks.mailerService },
     ],
   }).compile();
 
@@ -174,6 +190,58 @@ describe('POST /auth/refresh', () => {
       BadRequestException,
     );
   });
+
+  describe('MFA state (#1322)', () => {
+    it('does not mark the new token MFA-verified just because the account has MFA enabled', async () => {
+      const { controller, mocks } = await buildController();
+      mocks.authService.getUserById.mockResolvedValue({ ...mockUser, mfaEnabled: true });
+      mocks.sessionManagementService.getRefreshableSession.mockResolvedValue({
+        ...mockSession,
+        mfaVerified: false,
+      });
+
+      await controller.refreshToken({ refreshToken: 'valid-token' });
+
+      expect(mocks.sessionManagementService.getRefreshableSession).toHaveBeenCalledWith(
+        'session-1',
+        'user-1',
+      );
+      expect(mocks.authTokenService.generateTokenPair).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'user-1' }),
+        'session-1',
+        false,
+      );
+    });
+
+    it('preserves a verified session as verified', async () => {
+      const { controller, mocks } = await buildController();
+      mocks.sessionManagementService.getRefreshableSession.mockResolvedValue({
+        ...mockSession,
+        mfaVerified: true,
+      });
+
+      await controller.refreshToken({ refreshToken: 'valid-token' });
+
+      expect(mocks.authTokenService.generateTokenPair).toHaveBeenCalledWith(
+        expect.anything(),
+        'session-1',
+        true,
+      );
+    });
+
+    it('issues no tokens when the session is revoked or expired', async () => {
+      const { controller, mocks } = await buildController();
+      mocks.sessionManagementService.getRefreshableSession.mockRejectedValue(
+        new UnauthorizedException('Session is not active'),
+      );
+
+      await expect(controller.refreshToken({ refreshToken: 'valid-token' })).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(mocks.authTokenService.generateTokenPair).not.toHaveBeenCalled();
+      expect(mocks.refreshTokenStore.store).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('DELETE /auth/sessions', () => {
@@ -256,5 +324,71 @@ describe('POST /auth/sessions/:sessionId/revoke', () => {
     expect(mocks.sessionManagementService.revokeSession).toHaveBeenCalledWith('session-1');
     expect(mocks.refreshTokenStore.revokeSession).toHaveBeenCalledWith('session-1');
     expect(result).toEqual({ message: 'Session revoked' });
+  });
+});
+
+
+describe('POST /auth/forgot-password (#1277)', () => {
+  it('sends reset email with link built from FRONTEND_URL and does not leak raw token in response', async () => {
+    const { controller, mocks } = await buildController();
+    mocks.authService.forgotPassword.mockResolvedValue({ token: 'raw-secret-token-123' });
+
+    const response = await controller.forgotPassword({ email: 'user@example.com' });
+
+    expect(response).toEqual({
+      message: 'If that email is registered, a reset link has been sent',
+    });
+    // Response must NEVER contain the raw token
+    expect((response as any).token).toBeUndefined();
+
+    expect(mocks.mailerService.sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'user@example.com',
+        subject: 'Password Reset Request',
+        text: expect.stringContaining('https://healthystellar.org/reset-password?token=raw-secret-token-123'),
+      }),
+    );
+  });
+
+  it('handles unknown email silently without sending email or leaking user non-existence', async () => {
+    const { controller, mocks } = await buildController();
+    mocks.authService.forgotPassword.mockResolvedValue(null);
+
+    const response = await controller.forgotPassword({ email: 'nonexistent@example.com' });
+
+    expect(response).toEqual({
+      message: 'If that email is registered, a reset link has been sent',
+    });
+    expect(mocks.mailerService.sendMail).not.toHaveBeenCalled();
+  });
+
+  it('handles mailer error gracefully without throwing error to client', async () => {
+    const { controller, mocks } = await buildController();
+    mocks.authService.forgotPassword.mockResolvedValue({ token: 'raw-secret-token-123' });
+    mocks.mailerService.sendMail.mockRejectedValue(new Error('SMTP connection timed out'));
+
+    const response = await controller.forgotPassword({ email: 'user@example.com' });
+
+    expect(response).toEqual({
+      message: 'If that email is registered, a reset link has been sent',
+    });
+  });
+});
+
+describe('POST /auth/reset-password (#1277)', () => {
+  it('delegates to authService.resetPassword with token and new password', async () => {
+    const { controller, mocks } = await buildController();
+    mocks.authService.resetPassword.mockResolvedValue(undefined);
+
+    const response = await controller.resetPassword({
+      token: 'valid-raw-token',
+      newPassword: 'NewValidPassword123!',
+    });
+
+    expect(response).toEqual({ message: 'Password reset successfully' });
+    expect(mocks.authService.resetPassword).toHaveBeenCalledWith(
+      'valid-raw-token',
+      'NewValidPassword123!',
+    );
   });
 });

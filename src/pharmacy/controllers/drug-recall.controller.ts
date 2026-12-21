@@ -16,6 +16,7 @@ import {
   ApiBearerAuth,
   ApiQuery,
 } from '@nestjs/swagger';
+import { API_BEARER_AUTH_SCHEME } from '../../common/constants/swagger.constants';
 import { DrugRecallService } from '../services/drug-recall.service';
 import { CreateDrugRecallDto } from './create-drug-recall.dto';
 import { PaginationDto } from '../../common/dto/pagination.dto';
@@ -23,7 +24,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { AdminGuard } from '../../auth/guards/admin.guard';
 
 @ApiTags('Drug Recalls')
-@ApiBearerAuth()
+@ApiBearerAuth(API_BEARER_AUTH_SCHEME)
 @UseGuards(JwtAuthGuard, AdminGuard)
 @Controller('pharmacy/recalls')
 export class DrugRecallController {
@@ -96,16 +97,24 @@ export class DrugRecallController {
   }
 
   @Post(':id/notify')
-  async notifyAffected(@Param('id') id: string) {
+  @ApiOperation({
+    summary: 'Notify prescribers (and patients, if required) of prescriptions affected by a recall',
+  })
+  @ApiResponse({ status: 201, description: 'Impact and notification delivery summary.' })
+  async notifyAffected(@Param('id', ParseUUIDPipe) id: string) {
     const recall = await this.recallService.findOne(id);
     const impact = await this.recallService.computeRecallImpact(id);
-    await this.recallService.notifyAffectedUsers(recall, impact);
-    return impact;
+    const delivery = await this.recallService.notifyAffectedUsers(recall, impact);
+    return { impact, delivery };
   }
 
-  @Get(':id/impact')
-  async getRecallImpact(@Param('id') id: string) {
-    return await this.recallService.getRecallImpact(id);
+  // Registered as a sub-path: GET :id/impact is the paginated report above.
+  @Get(':id/impact/summary')
+  @ApiOperation({
+    summary: 'Recall impact summary — affected counts and notification delivery totals',
+  })
+  async getRecallImpact(@Param('id', ParseUUIDPipe) id: string) {
+    return this.recallService.getRecallImpact(id);
   }
 
   @Post(':id/complete')

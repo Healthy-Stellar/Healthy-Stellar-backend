@@ -1,8 +1,9 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, MoreThan, FindOptionsWhere } from 'typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import { UserRole } from '../../users/entities/user.entity';
 import { BulkExportJob, ExportJobStatus, ExportScope } from '../entities/bulk-export-job.entity';
 import { generateSignedUrl } from '../utils/signed-url.util';
 import { Patient } from '../../patients/entities/patient.entity';
@@ -28,18 +29,27 @@ export class BulkExportService {
   async initiateExport(
     requesterId: string,
     requesterRole: string,
+    tenantId: string,
     resourceTypes?: string[],
     since?: string,
     outputFormat?: string,
     exportScope?: ExportScope,
     groupId?: string,
   ): Promise<string> {
+    if (!requesterId) {
+      throw new BadRequestException('Requester id is required to initiate an export');
+    }
+    if (!tenantId) {
+      throw new BadRequestException('Tenant id is required to initiate an export');
+    }
+
     const types = resourceTypes || ['Patient', 'DocumentReference', 'Consent', 'Provenance'];
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
     const job = this.jobRepo.create({
       requesterId,
       requesterRole,
+      tenantId,
       resourceTypes: types,
       status: ExportJobStatus.PENDING,
       expiresAt,
@@ -55,11 +65,11 @@ export class BulkExportService {
     return job.id;
   }
 
-  async getJobStatus(jobId: string, requesterId: string, requesterRole: string) {
-    const job = await this.jobRepo.findOne({ where: { id: jobId } });
+  async getJobStatus(jobId: string, requesterId: string, requesterRole: string, tenantId: string) {
+    const job = await this.jobRepo.findOne({ where: { id: jobId, tenantId } });
     if (!job) throw new NotFoundException('Export job not found');
 
-    if (job.requesterId !== requesterId && requesterRole !== 'ADMIN') {
+    if (!requesterId || (job.requesterId !== requesterId && requesterRole !== UserRole.ADMIN)) {
       throw new ForbiddenException('Access denied');
     }
 
@@ -75,11 +85,11 @@ export class BulkExportService {
     return { status: job.status, progress: job.progress, totalResources: job.totalResources };
   }
 
-  async cancelJob(jobId: string, requesterId: string, requesterRole: string): Promise<void> {
-    const job = await this.jobRepo.findOne({ where: { id: jobId } });
+  async cancelJob(jobId: string, requesterId: string, requesterRole: string, tenantId: string): Promise<void> {
+    const job = await this.jobRepo.findOne({ where: { id: jobId, tenantId } });
     if (!job) throw new NotFoundException('Export job not found');
 
-    if (job.requesterId !== requesterId && requesterRole !== 'ADMIN') {
+    if (!requesterId || (job.requesterId !== requesterId && requesterRole !== UserRole.ADMIN)) {
       throw new ForbiddenException('Access denied');
     }
 
@@ -98,7 +108,7 @@ export class BulkExportService {
 
     try {
       const outputFiles = [];
-      const isAdmin = job.requesterRole === 'ADMIN' || job.exportScope === ExportScope.SYSTEM;
+      const isAdmin = job.requesterRole === UserRole.ADMIN || job.exportScope === ExportScope.SYSTEM;
 
       for (const type of job.resourceTypes) {
         const { url, count } = await this.exportResourceType(type, job.requesterId, isAdmin, job);
@@ -176,67 +186,3 @@ export class BulkExportService {
         const idSlice = recordIds.slice(i, i + BATCH_SIZE);
         const qb = this.historyRepo
           .createQueryBuilder('h')
-          .where('h.medicalRecordId IN (:...ids)', { ids: idSlice })
-          .orderBy('h.id', 'ASC');
-
-        if (since) {
-          qb.andWhere('h.createdAt > :since', { since });
-        }
-
-        await this.paginate(
-          (skip, take) => qb.clone().skip(skip).take(take).getMany(),
-          async (batch) => append(FhirMapper.toProvenance(batch).map((r) => JSON.stringify(r))),
-        );
-      }
-    }
-
-    const url = generateSignedUrl(job.id, type, job.outputFormat);
-    return { url, count };
-  }
-
-  /** Generic keyset-style paginator using skip/take. */
-  private async paginate<T>(
-    fetcher: (skip: number, take: number) => Promise<T[]>,
-    handler: (batch: T[]) => Promise<void>,
-  ): Promise<void> {
-    let skip = 0;
-    while (true) {
-      const batch = await fetcher(skip, BATCH_SIZE);
-      if (!batch.length) break;
-      await handler(batch);
-      if (batch.length < BATCH_SIZE) break;
-      skip += BATCH_SIZE;
-    }
-  }
-
-  async cleanupExpiredJobs(): Promise<void> {
-    const expired = await this.jobRepo.find({
-      where: { status: ExportJobStatus.COMPLETED },
-    });
-
-    const now = new Date();
-    for (const job of expired) {
-      if (job.expiresAt && job.expiresAt < now) {
-        await this.jobRepo.remove(job);
-      }
-    }
-  }
-
-  // ── Helpers ─────────────────────────────────────────────────────────────────
-
-  private buildRequestUrl(job: BulkExportJob): string {
-    const base = job.exportScope === ExportScope.SYSTEM
-      ? '/fhir/r4/$export'
-      : job.exportScope === ExportScope.GROUP
-        ? `/fhir/r4/Group/${job.groupId}/$export`
-        : '/fhir/r4/Patient/$export';
-
-    const params = [`_type=${job.resourceTypes.join(',')}`];
-    if (job.since) params.push(`_since=${job.since.toISOString()}`);
-    if (job.outputFormat && job.outputFormat !== 'application/fhir+ndjson') {
-      params.push(`_outputFormat=${encodeURIComponent(job.outputFormat)}`);
-    }
-
-    return `${base}?${params.join('&')}`;
-  }
-}

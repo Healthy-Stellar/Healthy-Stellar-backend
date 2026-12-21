@@ -1,4 +1,4 @@
-import { Injectable, Logger, ConflictException } from '@nestjs/common';
+import { Injectable, Logger, ConflictException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { InjectQueue } from '@nestjs/bull';
@@ -7,6 +7,27 @@ import { GdprRequest, GdprRequestType, GdprRequestStatus } from '../entities/gdp
 import { GdprComplianceLog } from '../entities/gdpr-compliance-log.entity';
 import { DeletionPreviewEntry, DeletionRegistryService } from './deletion-registry.service';
 import { CreateErasureRequestDto } from '../dto/create-erasure-request.dto';
+
+/**
+ * Guard against querying with an undefined userId: TypeORM drops undefined
+ * keys from WHERE clauses, which would match every user's rows.
+ */
+function assertUserId(userId: string | undefined | null): asserts userId is string {
+  if (!userId || typeof userId !== 'string') {
+    throw new BadRequestException('userId is required');
+  }
+}
+
+/**
+ * Server-derived identity for an erasure request, built from the authenticated
+ * principal (req.user). Never populated from the request body.
+ */
+export interface ErasureRequestor {
+  userId: string;
+  patientId?: string;
+  tenantId?: string;
+  identity: string;
+}
 
 @Injectable()
 export class GdprService {
@@ -23,10 +44,12 @@ export class GdprService {
 
   /** Dry-run: reports what an erasure request would delete/anonymise per module, without changing anything. */
   async previewErasure(userId: string): Promise<DeletionPreviewEntry[]> {
+    assertUserId(userId);
     return this.deletionRegistry.previewForUser(userId);
   }
 
   async createExportRequest(userId: string): Promise<GdprRequest> {
+    assertUserId(userId);
     const existingRequest = await this.gdprRequestRepository.findOne({
       where: {
         userId,
@@ -61,8 +84,16 @@ export class GdprService {
 
   async createErasureRequest(
     userId: string,
-    dto: CreateErasureRequestDto = {} as CreateErasureRequestDto,
+    requestor: ErasureRequestor,
+    _dto: CreateErasureRequestDto = {} as CreateErasureRequestDto,
   ): Promise<GdprRequest> {
+    assertUserId(userId);
+    // Identity fields are derived server-side from the authenticated principal.
+    // Any client-supplied patientId/tenantId/requestorIdentity in the body is ignored.
+    const patientId = requestor.patientId;
+    const tenantId = requestor.tenantId;
+    const requestorIdentity = requestor.identity;
+
     const existingRequest = await this.gdprRequestRepository.findOne({
       where: {
         userId,
@@ -79,9 +110,9 @@ export class GdprService {
 
     const request = this.gdprRequestRepository.create({
       userId,
-      patientId: dto.patientId,
-      requestorIdentity: dto.requestorIdentity,
-      tenantId: dto.tenantId,
+      patientId,
+      requestorIdentity,
+      tenantId,
       type: GdprRequestType.ERASURE,
       status: GdprRequestStatus.PENDING,
     });
@@ -91,14 +122,14 @@ export class GdprService {
     await this.complianceLogRepository.save(
       this.complianceLogRepository.create({
         requestId: request.id,
-        patientId: dto.patientId,
-        tenantId: dto.tenantId,
-        operator: dto.requestorIdentity,
+        patientId,
+        tenantId,
+        operator: requestorIdentity,
         scope: 'gdpr-erasure-request',
         details: {
           action: 'ERASURE_REQUESTED',
-          requestorIdentity: dto.requestorIdentity,
-          tenantId: dto.tenantId,
+          requestorIdentity,
+          tenantId,
         },
       }),
     );
@@ -106,9 +137,9 @@ export class GdprService {
     await this.gdprQueue.add('erase-data', {
       requestId: request.id,
       userId,
-      patientId: dto.patientId,
-      requestorIdentity: dto.requestorIdentity,
-      tenantId: dto.tenantId,
+      patientId,
+      requestorIdentity,
+      tenantId,
     });
 
     this.logger.log(`Erasure request ${request.id} queued for user ${userId}`);
@@ -116,6 +147,7 @@ export class GdprService {
   }
 
   async getRequestsByUser(userId: string): Promise<GdprRequest[]> {
+    assertUserId(userId);
     return this.gdprRequestRepository.find({
       where: { userId },
       order: { createdAt: 'DESC' },
