@@ -7,8 +7,11 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConfigService } from '@nestjs/config';
-import { PatientTransfer, TransferStatus } from '../entities/patient-transfer.entity';
+import {
+  PatientTransfer,
+  ReceiptStatus,
+  TransferStatus,
+} from '../entities/patient-transfer.entity';
 import { HospitalRegistry } from '../entities/hospital-registry.entity';
 import { CreateTransferDto } from '../dto/create-transfer.dto';
 import { AcceptTransferDto } from '../dto/accept-transfer.dto';
@@ -17,6 +20,7 @@ import { CancelTransferDto } from '../dto/cancel-transfer.dto';
 import { MedicalRecordsService } from '../../medical-records/services/medical-records.service';
 import { AccessControlService } from '../../access-control/services/access-control.service';
 import { NotificationsService } from '../../notifications/services/notifications.service';
+import { StellarContractService } from '../../blockchain/stellar-contract.service';
 
 @Injectable()
 export class TransferService {
@@ -30,7 +34,7 @@ export class TransferService {
     private readonly medicalRecordsService: MedicalRecordsService,
     private readonly accessControlService: AccessControlService,
     private readonly notificationsService: NotificationsService,
-    private readonly configService: ConfigService,
+    private readonly stellarContractService: StellarContractService,
   ) {}
 
   async initiateTransfer(dto: CreateTransferDto, initiatedBy: string, fromHospitalId: string): Promise<PatientTransfer> {
@@ -122,7 +126,8 @@ export class TransferService {
 
         transfer.status = TransferStatus.COMPLETED;
         transfer.completedAt = new Date();
-        transfer.stellarTxHash = await this.writeStellarTransferReceipt(transfer);
+        transfer.stellarTxHash = null;
+        transfer.receiptStatus = ReceiptStatus.PENDING;
 
         return manager.save(PatientTransfer, transfer);
       });
@@ -136,9 +141,35 @@ export class TransferService {
       throw err;
     }
 
+    let receipt: { txHash: string } | undefined;
+    try {
+      receipt = await this.anchorTransferReceipt(saved);
+    } catch (err) {
+      saved.stellarTxHash = null;
+      saved.receiptStatus = ReceiptStatus.PENDING;
+      this.logger.error(
+        'Transfer ' +
+          transferId +
+          ' completed but its Stellar receipt remains pending after retrying: ' +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    }
+
+    if (receipt) {
+      saved.stellarTxHash = receipt.txHash;
+      saved.receiptStatus = ReceiptStatus.ANCHORED;
+      saved = await this.transferRepo.save(saved);
+    }
+
     await this.sendTransferNotifications(saved);
 
-    this.logger.log('Transfer ' + transferId + ' completed. Stellar tx: ' + transfer.stellarTxHash);
+    this.logger.log(
+      'Transfer ' +
+        transferId +
+        ' completed. Receipt status: ' +
+        saved.receiptStatus +
+        (saved.stellarTxHash ? ', Stellar tx: ' + saved.stellarTxHash : ''),
+    );
     return saved;
   }
 
@@ -228,10 +259,11 @@ export class TransferService {
     });
   }
 
-  private async writeStellarTransferReceipt(transfer: PatientTransfer): Promise<string> {
-    const simulatedHash = 'sim-' + transfer.id.replace(/-/g, '').substring(0, 32);
-    this.logger.log('Stellar transfer receipt simulated: ' + simulatedHash);
-    return simulatedHash;
+  private async anchorTransferReceipt(transfer: PatientTransfer): Promise<{ txHash: string }> {
+    return this.stellarContractService.anchorRecord({
+      patientId: transfer.patientId,
+      cid: 'transfer:' + transfer.id,
+    });
   }
 
   private async sendTransferNotifications(transfer: PatientTransfer): Promise<void> {
@@ -241,15 +273,14 @@ export class TransferService {
 
     for (const email of emails) {
       try {
-        this.notificationsService.emitRecordUploaded(
-          'system', transfer.id, {
-            targetUserId: email,
-            transferId: transfer.id,
-            patientName: transfer.patientName,
-            type: 'transfer_completed',
-            stellarTxHash: transfer.stellarTxHash,
-          },
-        );
+        this.notificationsService.emitRecordUploaded('system', transfer.id, {
+          targetUserId: email,
+          transferId: transfer.id,
+          patientName: transfer.patientName,
+          type: 'transfer_completed',
+          stellarTxHash: transfer.stellarTxHash,
+          receiptStatus: transfer.receiptStatus,
+        });
       } catch (err) {
         this.logger.warn('Failed to send notification to ' + email + ': ' + (err instanceof Error ? err.message : String(err)));
       }

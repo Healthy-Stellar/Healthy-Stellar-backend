@@ -9,6 +9,7 @@ import { TransferController } from './controllers/transfer.controller';
 import { MedicalRecordsModule } from '../medical-records/medical-records.module';
 import { AccessControlModule } from '../access-control/access-control.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { BlockchainModule } from '../blockchain/blockchain.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     MedicalRecordsModule,
     AccessControlModule,
     NotificationsModule,
+    BlockchainModule,
   ],
   controllers: [HospitalRegistryController, TransferController],
   providers: [HospitalRegistryService, TransferService],
