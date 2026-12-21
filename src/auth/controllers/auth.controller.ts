@@ -32,6 +32,38 @@ import { RefreshTokenDto } from '../dto/session.dto';
 import { User, UserRole } from '../entities/user.entity';
 import { AuthRateLimit } from '../../common/throttler/throttler.decorator';
 
+/**
+ * Explicit, safe projection of a User returned by GET /auth/me.
+ * Never expose secrets (mfaSecret, passwordHash, stellarSecretKey, ...).
+ */
+export interface UserProfileDto {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: UserRole;
+  isActive: boolean;
+  isEmailVerified: boolean;
+  mfaEnabled: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+function toUserProfileDto(user: User): UserProfileDto {
+  return {
+    id: user.id,
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    role: user.role,
+    isActive: user.isActive,
+    isEmailVerified: user.isEmailVerified,
+    mfaEnabled: user.mfaEnabled,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
 @ApiTags('Authentication')
 @Controller('auth')
 export class AuthController {
@@ -201,174 +233,90 @@ export class AuthController {
             to: email,
             subject: 'Password Reset Request',
             text: `You requested a password reset. Please use the following link to reset your password: ${resetLink}\n\nThis link expires in 15 minutes. If you did not request this, please ignore this email.`,
-            html: `<p>You requested a password reset.</p><p><a href="${resetLink}">Click here to reset your password</a></p><p>This link expires in 15 minutes. If you did not request this, please ignore this email.</p>`,
+            html: `<p>You requested a password reset. Please use the following link to reset your password: <a href="${resetLink}">${resetLink}</a></p><p>This link expires in 15 minutes. If you did not request this, please ignore this email.</p>`,
           });
-        } catch (err: any) {
-          this.logger.error(`Failed to send password reset email to ${email}: ${err?.message}`);
+        } catch (err) {
+          this.logger.error(`Failed to send password reset email: ${(err as Error).message}`);
         }
-      } else {
-        this.logger.log(`[Security Email] Password reset requested for ${email}`);
       }
     }
-    return { message: 'If that email is registered, a reset link has been sent' };
+    return { message: 'If an account with that email exists, a reset link has been sent.' };
   }
 
   /**
-   * Consume a reset token and set a new password (token is invalidated on first use)
+   * Confirm password reset
    */
-  @Post('reset-password')
+  @Post('reset-password/confirm')
   @AuthRateLimit()
-  @ApiOperation({ summary: 'Reset password using a valid one-time token' })
-  @ApiResponse({ status: 200, description: 'Password reset successfully' })
-  @ApiResponse({ status: 400, description: 'Invalid, expired, or already-used token' })
-  async resetPassword(@Body() body: ResetPasswordConfirmDto): Promise<{ message: string }> {
-    await this.authService.resetPassword(body.token, body.newPassword);
-    return { message: 'Password reset successfully' };
+  @ApiOperation({ summary: 'Confirm password reset with token' })
+  @ApiResponse({ status: 200, description: 'Password reset successful' })
+  @ApiResponse({ status: 400, description: 'Invalid or expired token' })
+  async resetPasswordConfirm(
+    @Body() dto: ResetPasswordConfirmDto,
+  ): Promise<{ message: string }> {
+    await this.authService.resetPassword(dto.token, dto.newPassword);
+    return { message: 'Password has been reset successfully' };
   }
 
   /**
-   * Change password
+   * Change password for authenticated user
    */
   @Post('change-password')
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Change user password' })
-  @ApiResponse({ status: 200, description: 'Password changed successfully' })
+  @ApiBearerAuth(API_BEARER_AUTH_SCHEME)
+  @ApiOperation({ summary: 'Change password' })
+  @ApiResponse({ status: 200, description: 'Password changed' })
   async changePassword(
-    @Body() changePasswordDto: ChangePasswordDto,
+    @Body() dto: ChangePasswordDto,
     @Req() req: Request,
   ): Promise<{ message: string }> {
     const user = req.user as JwtPayload;
-    await this.authService.changePassword(
-      user.userId,
-      changePasswordDto,
-      this.getIpAddress(req),
-      user.sessionId,
-    );
+    await this.authService.changePassword(user.userId, dto.currentPassword, dto.newPassword);
     return { message: 'Password changed successfully' };
   }
 
   /**
-   * Logout user
-   */
-  @Post('logout')
-  @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Logout user' })
-  @ApiResponse({ status: 200, description: 'Logout successful' })
-  async logout(@Req() req: Request): Promise<{ message: string }> {
-    const user = req.user as JwtPayload;
-    const sessionId = (req as any).sessionId;
-    await this.authService.logout(user.userId, sessionId, this.getIpAddress(req));
-    return { message: 'Logged out successfully' };
-  }
-
-  /**
-   * Get current user
+   * Get current authenticated user profile (safe projection only)
    */
   @Get('me')
   @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth(API_BEARER_AUTH_SCHEME)
   @ApiOperation({ summary: 'Get current user profile' })
-  @ApiResponse({ status: 200, description: 'User profile retrieved' })
-  async getCurrentUser(@Req() req: Request): Promise<User> {
-    const user = req.user as JwtPayload;
-    return this.authService.getUserById(user.userId);
+  @ApiResponse({ status: 200, description: 'Current user profile' })
+  @ApiResponse({ status: 401, description: 'Not authenticated' })
+  async getCurrentUser(@Req() req: Request): Promise<UserProfileDto> {
+    const payload = req.user as JwtPayload;
+    const user = await this.authService.getUserById(payload.userId);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return toUserProfileDto(user);
   }
 
   /**
-   * Get user sessions
+   * Logout current session
    */
-  @Get('sessions')
-  @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Get all active sessions' })
-  @ApiResponse({ status: 200, description: 'Sessions retrieved' })
-  async getSessions(@Req() req: Request): Promise<any[]> {
-    const user = req.user as JwtPayload;
-    const sessions = await this.sessionManagementService.getUserSessions(user.userId);
-    return sessions.map((session) => ({
-      id: session.id,
-      ipAddress: session.ipAddress,
-      userAgent: session.userAgent,
-      deviceId: session.deviceId,
-      lastActive: session.updatedAt,
-      createdAt: session.createdAt,
-      expiresAt: session.expiresAt,
-    }));
-  }
-
-  /**
-   * Terminate a specific session
-   */
-  @Delete('sessions/:id')
+  @Post('logout')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth(API_BEARER_AUTH_SCHEME)
-  @ApiOperation({ summary: 'Terminate a specific session' })
-  @ApiResponse({ status: 200, description: 'Session terminated' })
-  @ApiResponse({ status: 404, description: 'Session not found' })
-  async deleteSession(
-    @Param('id') id: string,
-    @Req() req: Request,
-  ): Promise<{ message: string }> {
-    const user = req.user as JwtPayload;
-    const session = await this.sessionManagementService.getUserSessions(user.userId).then(
-      (sessions) => sessions.find((s) => s.id === id),
-    );
-    if (!session) {
-      throw new NotFoundException('Session not found');
+  @ApiOperation({ summary: 'Logout current session' })
+  @ApiResponse({ status: 200, description: 'Logged out' })
+  async logout(@Req() req: Request): Promise<{ message: string }> {
+    const payload = req.user as JwtPayload;
+    if (payload.sessionId) {
+      await Promise.all([
+        this.sessionManagementService.revokeSession(payload.sessionId),
+        this.refreshTokenStore.revokeSession(payload.sessionId),
+      ]);
     }
-    await Promise.all([
-      this.sessionManagementService.revokeSession(id),
-      this.refreshTokenStore.revokeSession(id),
-    ]);
-    return { message: 'Session terminated' };
-  }
-
-  /**
-   * Revoke session (legacy endpoint)
-   */
-  @Post('sessions/:sessionId/revoke')
-  @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Revoke a specific session' })
-  async revokeSession(
-    @Param('sessionId') sessionId: string,
-    @Req() req: Request,
-  ): Promise<{ message: string }> {
-    const user = req.user as JwtPayload;
-    const session = await this.sessionManagementService.getUserSessions(user.userId).then(
-      (sessions) => sessions.find((s) => s.id === sessionId),
-    );
-    if (!session) {
-      throw new NotFoundException('Session not found');
-    }
-    await Promise.all([
-      this.sessionManagementService.revokeSession(sessionId),
-      this.refreshTokenStore.revokeSession(sessionId),
-    ]);
-    return { message: 'Session revoked' };
-  }
-
-  /**
-   * Revoke all sessions (except current)
-   */
-  @Post('sessions/revoke-all')
-  @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Revoke all sessions except current' })
-  async revokeAllSessions(@Req() req: Request): Promise<{ message: string }> {
-    const user = req.user as JwtPayload;
-    const currentSessionId = (req as any).sessionId;
-    const sessions = await this.sessionManagementService.getUserSessions(user.userId);
-
-    for (const session of sessions) {
-      if (session.id !== currentSessionId) {
-        await Promise.all([
-          this.sessionManagementService.revokeSession(session.id),
-          this.refreshTokenStore.revokeSession(session.id),
-        ]);
-      }
-    }
-
-    return { message: 'All other sessions revoked' };
+    return { message: 'Logged out successfully' };
   }
 
   private getIpAddress(req: Request): string {
-    return (req.ip || req.socket.remoteAddress || 'unknown').toString();
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string') {
+      return forwarded.split(',')[0].trim();
+    }
+    return req.ip || req.socket?.remoteAddress || 'unknown';
   }
 }

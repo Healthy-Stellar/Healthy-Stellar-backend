@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, DataSourceOptions } from 'typeorm';
+import { DataSource, DataSourceOptions, QueryRunner } from 'typeorm';
 import * as path from 'path';
 import { DataResidencyRegion } from '../enums/data-residency.enum';
 import { TenantContext } from '../tenant/context/tenant.context';
@@ -80,6 +80,58 @@ export class TenantDatabaseRoutingService implements OnModuleInit {
         return Reflect.get(target, property, receiver);
       },
     }) as unknown as DataSource;
+  }
+
+  /**
+   * Creates a dedicated QueryRunner bound to the tenant's datasource and applies
+   * the tenant's search_path and RLS tenant id on that single connection.
+   * Callers must release the runner (see releaseTenantQueryRunner).
+   */
+  async createTenantQueryRunner(
+    schemaName: string,
+    tenantId: string,
+  ): Promise<QueryRunner> {
+    const dataSource = this.resolveDataSourceForTenant();
+    const queryRunner = dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+    try {
+      await queryRunner.query(`SET LOCAL search_path TO "${schemaName}", public`);
+      await queryRunner.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [tenantId]);
+    } catch (error) {
+      await this.releaseTenantQueryRunner(queryRunner);
+      throw error;
+    }
+    return queryRunner;
+  }
+
+  /**
+   * Commits/rolls back the tenant transaction, resets session state and releases
+   * the connection back to the pool so no tenant settings leak to other requests.
+   */
+  async releaseTenantQueryRunner(queryRunner: QueryRunner): Promise<void> {
+    try {
+      if (queryRunner.isTransactionActive) {
+        await queryRunner.commitTransaction();
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Failed to commit tenant transaction: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      if (queryRunner.isTransactionActive) {
+        await queryRunner.rollbackTransaction();
+      }
+    } finally {
+      try {
+        await queryRunner.query(`RESET search_path`);
+        await queryRunner.query(`SELECT set_config('app.current_tenant_id', '', false)`);
+      } catch (error) {
+        this.logger.warn(
+          `Failed to reset tenant session state: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      await queryRunner.release();
+    }
   }
 
   resolveDataSourceForTenant(region?: DataResidencyRegion): DataSource {

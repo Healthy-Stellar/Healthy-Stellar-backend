@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
 import { TenantContext } from '../context/tenant.context';
 import { TenantService } from '../services/tenant.service';
 import { TenantDatabaseRoutingService } from '../../database/tenant-database-routing.service';
@@ -26,26 +26,31 @@ export class TenantInterceptor implements NestInterceptor {
   async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<any>> {
     const request = context.switchToHttp().getRequest();
 
-    // Extract tenant from subdomain or X-Tenant-ID header
-    let tenantSlug: string | undefined;
+    // Extract tenant hint from the X-Tenant-ID header (documented as a tenant
+    // slug) or, failing that, from the subdomain.
+    let tenantHint: string | undefined;
 
     // Try X-Tenant-ID header first
-    tenantSlug = request.headers['x-tenant-id'];
+    tenantHint = request.headers['x-tenant-id'];
 
     // If not in header, try subdomain
-    if (!tenantSlug) {
+    if (!tenantHint) {
       const host = request.headers.host || '';
       const subdomain = host.split('.')[0];
       if (subdomain && subdomain !== 'localhost' && subdomain !== 'api') {
-        tenantSlug = subdomain;
+        tenantHint = subdomain;
       }
     }
 
     // Resolve the tenant from the authenticated principal. The header/subdomain
     // is only a hint that must match the principal's tenant (SUPER_ADMIN may
     // target any tenant). This prevents a user from switching tenants by
-    // spoofing the X-Tenant-ID header.
+    // spoofing the X-Tenant-ID header. The hint is resolved through the shared
+    // TenantService.resolveHint() so the header format is consistent with
+    // JwtAuthGuard and TenantGuard.
     const user = request.user;
+    let tenant: any;
+
     if (user) {
       const isSuperAdmin = user.role === UserRole.SUPER_ADMIN;
       const principalTenantId = user.organizationId ?? user.tenantId;
@@ -55,29 +60,30 @@ export class TenantInterceptor implements NestInterceptor {
           throw new ForbiddenException('Authenticated principal is not bound to a tenant');
         }
 
-        if (tenantSlug) {
-          const hintedTenant = await this.tenantService.findBySlug(tenantSlug);
+        if (tenantHint) {
+          const hintedTenant = await this.tenantService.resolveHint(tenantHint);
           if (!hintedTenant || hintedTenant.id !== principalTenantId) {
             throw new ForbiddenException('Tenant does not match authenticated principal');
           }
+          tenant = hintedTenant;
         } else {
-          const principalTenant = await this.tenantService.findById(principalTenantId);
-          if (!principalTenant) {
+          tenant = await this.tenantService.findById(principalTenantId);
+          if (!tenant) {
             throw new ForbiddenException('Tenant does not match authenticated principal');
           }
-          tenantSlug = principalTenant.slug;
         }
+      } else if (tenantHint) {
+        tenant = await this.tenantService.resolveHint(tenantHint);
       }
+    } else if (tenantHint) {
+      tenant = await this.tenantService.resolveHint(tenantHint);
     }
 
-    if (!tenantSlug) {
+    if (!tenant) {
       throw new BadRequestException('Tenant identifier not found in request');
     }
 
-    // Get tenant from database
-    const tenant = await this.tenantService.findBySlug(tenantSlug);
-
-    if (!tenant || tenant.status !== 'active') {
+    if (tenant.status !== 'active') {
       throw new BadRequestException('Invalid or inactive tenant');
     }
 
@@ -95,13 +101,43 @@ export class TenantInterceptor implements NestInterceptor {
       tenant.region as DataResidencyRegion,
     );
 
-    if (routingDataSource.options.type !== 'sqlite') {
-      await routingDataSource.query(`SET search_path TO "${schemaName}", public`);
-      await routingDataSource.query(`SELECT set_config('app.current_tenant_id', $1, false)`, [tenant.id]);
+    // Acquire a dedicated QueryRunner for this request so the tenant session
+    // settings (search_path / app.current_tenant_id) are applied to the exact
+    // connection the request's repositories will use, and are reset before the
+    // connection is returned to the pool. Using DataSource.query() would borrow
+    // an arbitrary pooled connection and leak the settings across tenants.
+    const isSqlite = routingDataSource.options.type === 'sqlite';
+    let queryRunner: QueryRunner | undefined;
+
+    if (!isSqlite) {
+      queryRunner = routingDataSource.createQueryRunner();
+      await queryRunner.connect();
+      try {
+        await queryRunner.query(`SET search_path TO "${schemaName}", public`);
+        await queryRunner.query(`SELECT set_config('app.current_tenant_id', $1, false)`, [tenant.id]);
+      } catch (err) {
+        await this.resetAndReleaseRunner(queryRunner);
+        throw err;
+      }
     }
+
+    // Expose the dedicated runner to the request so repositories can be routed
+    // through it (e.g. via request.queryRunner / TenantContext).
+    request.queryRunner = queryRunner;
 
     // Store tenant context using AsyncLocalStorage
     return new Observable((observer) => {
+      let finalized = false;
+      const finalize = async () => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        if (queryRunner) {
+          await this.resetAndReleaseRunner(queryRunner);
+        }
+      };
+
       TenantContext.run(
         {
           tenantId: tenant.id,
@@ -113,11 +149,30 @@ export class TenantInterceptor implements NestInterceptor {
         () => {
           next.handle().subscribe({
             next: (value) => observer.next(value),
-            error: (err) => observer.error(err),
-            complete: () => observer.complete(),
+            error: (err) => {
+              finalize()
+                .catch(() => undefined)
+                .finally(() => observer.error(err));
+            },
+            complete: () => {
+              finalize()
+                .catch(() => undefined)
+                .finally(() => observer.complete());
+            },
           });
         },
       );
     });
+  }
+
+  private async resetAndReleaseRunner(queryRunner: QueryRunner): Promise<void> {
+    try {
+      await queryRunner.query(`RESET search_path`);
+      await queryRunner.query(`SELECT set_config('app.current_tenant_id', '', false)`);
+    } catch {
+      // Best-effort reset; the connection is still released below.
+    } finally {
+      await queryRunner.release();
+    }
   }
 }

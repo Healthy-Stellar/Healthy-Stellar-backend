@@ -26,7 +26,26 @@ const PII_FIELDS = [
   'lastName',
 ];
 
-const REDACTED = '[REDACTED]';
+function isPiiField(key: string): boolean {
+  const normalized = key.toLowerCase();
+  for (const field of PII_FIELDS) {
+    if (normalized.includes(field)) return true;
+  }
+  return false;
+}
+
+function redact(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map(redact);
+  if (typeof value === 'object') {
+    const result: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      result[k] = isPiiField(k) ? '[REDACTED]' : redact(v);
+    }
+    return result;
+  }
+  return value;
+}
 
 @Injectable()
 export class PiiRedactionInterceptor implements NestInterceptor {
