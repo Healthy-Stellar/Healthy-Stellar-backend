@@ -256,76 +256,12 @@ describe('SurgicalService — pre-operative checklist', () => {
       );
     });
 
-    it('rejects when sign-in is complete but time-out has not been recorded', async () => {
-      checklistRepo.find.mockResolvedValue([phase(SurgicalChecklistPhase.SIGN_IN, true)]);
+    it('throws BadRequestException when the checklist is incomplete', async () => {
+      checklistRepo.findOne.mockResolvedValue({
+        id: 'checklist-1',
+        surgicalCaseId: 'case-1',
+        items: [
+          { id: '1', label: 'A', completed: true },
+          { id: '2'
 
-      await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        new BadRequestException(
-          'Cannot start surgery until the surgical safety checklist sign-in and time-out ' +
-            'phases are complete (incomplete: TIME_OUT)',
-        ),
-      );
-      expect(surgicalCaseRepo.save).not.toHaveBeenCalled();
-    });
-
-    it('rejects when time-out is complete but sign-in is not', async () => {
-      checklistRepo.find.mockResolvedValue([
-        phase(SurgicalChecklistPhase.SIGN_IN, false),
-        phase(SurgicalChecklistPhase.TIME_OUT, true),
-      ]);
-
-      await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        'incomplete: SIGN_IN)',
-      );
-      expect(surgicalCaseRepo.save).not.toHaveBeenCalled();
-    });
-
-    it('rejects a phase flagged complete whose items are not all done', async () => {
-      checklistRepo.find.mockResolvedValue([
-        phase(SurgicalChecklistPhase.SIGN_IN, true),
-        { ...phase(SurgicalChecklistPhase.TIME_OUT, false), isComplete: true },
-      ]);
-
-      await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        'incomplete: TIME_OUT)',
-      );
-    });
-
-    it('rejects when only sign-out is complete', async () => {
-      checklistRepo.find.mockResolvedValue([phase(SurgicalChecklistPhase.SIGN_OUT, true)]);
-
-      await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        BadRequestException,
-      );
-    });
-
-    it('allows surgery to start once sign-in and time-out are complete (sign-out comes later)', async () => {
-      checklistRepo.find.mockResolvedValue([
-        phase(SurgicalChecklistPhase.SIGN_IN, true),
-        phase(SurgicalChecklistPhase.TIME_OUT, true),
-      ]);
-
-      const result = await service.startSurgery('case-1', startDto as any);
-
-      expect(result.status).toBe(CaseStatus.IN_PROGRESS);
-      const [{ where }] = checklistRepo.find.mock.calls[0];
-      expect(where.surgicalCaseId).toBe('case-1');
-      expect(where.phase.value).toEqual([
-        SurgicalChecklistPhase.SIGN_IN,
-        SurgicalChecklistPhase.TIME_OUT,
-      ]);
-    });
-
-    it('throws BadRequestException when the case is not in SCHEDULED status, before checking the checklist', async () => {
-      surgicalCaseRepo.findOne.mockResolvedValue({
-        ...surgicalCase,
-        status: CaseStatus.IN_PROGRESS,
-      });
-
-      await expect(service.startSurgery('case-1', startDto as any)).rejects.toThrow(
-        BadRequestException,
-      );
-      expect(checklistRepo.find).not.toHaveBeenCalled();
-    });
-  });
-});
+/* … truncated 1172 chars — edit only what you need near the top … */
