@@ -1,5 +1,6 @@
 import { SubscriptionCadence, SubscriptionStatus } from '../../common/enums';
-import { IsEnum, IsString, IsNumber, IsBoolean, IsOptional, IsArray, IsDateString, Min, Max } from 'class-validator';
+import { IsEnum, IsString, IsNumber, IsBoolean, IsOptional, IsArray, IsDateString, IsIn, Min, Max } from 'class-validator';
+import { SUPPORTED_CURRENCIES } from '../../common/constants/currency.constants';
 
 export class CreateSubscriptionPlanDto {
   @IsString()
