@@ -16,7 +16,11 @@ import { SafetyAlert } from './entities/safety-alert.entity';
 
 // Controllers
 import { PharmacyController } from './controllers/pharmacy.controller';
-import { CdsHooksController } from './controllers/cds-hooks.controller';
+import {
+  CdsClientAuthGuard,
+  CdsClientRateLimitGuard,
+  CdsHooksController,
+} from './controllers/cds-hooks.controller';
 import { DrugRecallController } from './controllers/drug-recall.controller';
 
 // Services
@@ -52,6 +56,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
     RecallNotificationService,
     PharmacyInventoryService,
     SafetyAlertService,
+    CdsClientAuthGuard,
+    CdsClientRateLimitGuard,
   ],
   exports: [
     PharmacyService,
