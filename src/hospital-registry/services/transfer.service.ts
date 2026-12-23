@@ -139,7 +139,8 @@ export class TransferService {
 
         transfer.status = TransferStatus.COMPLETED;
         transfer.completedAt = new Date();
-        transfer.stellarTxHash = await this.writeStellarTransferReceipt(transfer);
+        transfer.stellarTxHash = null;
+        transfer.receiptStatus = ReceiptStatus.PENDING;
 
         return manager.save(PatientTransfer, transfer);
       });
@@ -151,6 +152,26 @@ export class TransferService {
           (err instanceof Error ? err.message : String(err)),
       );
       throw err;
+    }
+
+    let receipt: { txHash: string } | undefined;
+    try {
+      receipt = await this.anchorTransferReceipt(saved);
+    } catch (err) {
+      saved.stellarTxHash = null;
+      saved.receiptStatus = ReceiptStatus.PENDING;
+      this.logger.error(
+        'Transfer ' +
+          transferId +
+          ' completed but its Stellar receipt remains pending after retrying: ' +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    }
+
+    if (receipt) {
+      saved.stellarTxHash = receipt.txHash;
+      saved.receiptStatus = ReceiptStatus.ANCHORED;
+      saved = await this.transferRepo.save(saved);
     }
 
     await this.sendTransferNotifications(saved);
@@ -355,10 +376,11 @@ export class TransferService {
     }
   }
 
-  private async writeStellarTransferReceipt(transfer: PatientTransfer): Promise<string> {
-    const simulatedHash = 'sim-' + transfer.id.replace(/-/g, '').substring(0, 32);
-    this.logger.log('Stellar transfer receipt simulated: ' + simulatedHash);
-    return simulatedHash;
+  private async anchorTransferReceipt(transfer: PatientTransfer): Promise<{ txHash: string }> {
+    return this.stellarContractService.anchorRecord({
+      patientId: transfer.patientId,
+      cid: 'transfer:' + transfer.id,
+    });
   }
 
   private isHospitalActive(hospital?: HospitalRegistry | null): boolean {
@@ -379,15 +401,14 @@ export class TransferService {
 
     for (const email of emails) {
       try {
-        this.notificationsService.emitRecordUploaded(
-          'system', transfer.id, {
-            targetUserId: email,
-            transferId: transfer.id,
-            patientName: transfer.patientName,
-            type: 'transfer_completed',
-            stellarTxHash: transfer.stellarTxHash,
-          },
-        );
+        this.notificationsService.emitRecordUploaded('system', transfer.id, {
+          targetUserId: email,
+          transferId: transfer.id,
+          patientName: transfer.patientName,
+          type: 'transfer_completed',
+          stellarTxHash: transfer.stellarTxHash,
+          receiptStatus: transfer.receiptStatus,
+        });
       } catch (err) {
         this.logger.warn('Failed to send notification to ' + email + ': ' + (err instanceof Error ? err.message : String(err)));
       }
