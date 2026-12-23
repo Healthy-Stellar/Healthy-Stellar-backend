@@ -1,12 +1,10 @@
 import { Args, ID, Mutation, Resolver } from '@nestjs/graphql';
 import { UseGuards, Logger, ValidationPipe } from '@nestjs/common';
-import { v4 as uuidv4 } from 'uuid';
 
 import {
   UploadRecordInput,
   GrantAccessInput,
   UpdateProfileInput,
-  RegisterDeviceInput,
 } from '../inputs';
 import {
   UploadRecordPayload,
@@ -17,8 +15,6 @@ import {
   RevokeAccessSuccess,
   UpdateProfilePayload,
   UpdateProfileSuccess,
-  RegisterDevicePayload,
-  RegisterDeviceSuccess,
   GdprRequestPayload,
   GdprRequestSuccess,
   ValidationError,
@@ -30,11 +26,13 @@ import { GdprRequestType, JobStatus, UserRole } from '../enums';
 import { GqlAuthGuard, CurrentUser, Roles, GqlRolesGuard } from '../guards/gql-auth.guard';
 import { IdempotencyService } from '../services/idempotency.service';
 
-import { MedicalRecordsService } from '../../records/services/medical-records.service';
-import { AccessGrantsService } from '../../records/services/access-grants.service';
+import { RecordsService } from '../../records/services/records.service';
+import { AccessControlService } from '../../access-control/services/access-control.service';
 import { UsersService } from '../../users/users.service';
-import { GdprService } from '../../gdpr/gdpr.service';
-import { DevicesService } from '../../devices/devices.service';
+import { GdprService } from '../../gdpr/services/gdpr.service';
+import { MedicalRole } from '../../users/enums/medical-role.enum';
+import { AccessLevel } from '../../access-control/entities/access-grant.entity';
+import { CreateRecordDto, RecordType as StoredRecordType } from '../../records/dto/create-record.dto';
 
 type GqlUser = { sub: string; role: UserRole };
 
@@ -44,11 +42,10 @@ export class MutationResolver {
   private readonly logger = new Logger(MutationResolver.name);
 
   constructor(
-    private readonly recordsService: MedicalRecordsService,
-    private readonly grantsService: AccessGrantsService,
+    private readonly recordsService: RecordsService,
+    private readonly grantsService: AccessControlService,
     private readonly usersService: UsersService,
     private readonly gdprService: GdprService,
-    private readonly devicesService: DevicesService,
     private readonly idempotency: IdempotencyService,
   ) {}
 
@@ -63,7 +60,7 @@ export class MutationResolver {
     @Args('input', { type: () => UploadRecordInput }, new ValidationPipe({ transform: true }))
     input: UploadRecordInput,
     @CurrentUser() user: GqlUser,
-  ): Promise<typeof UploadRecordPayload> {
+  ): Promise<UploadRecordSuccess | ValidationError | UnauthorizedError | StellarTransactionError> {
     try {
       // ── Idempotency check ──────────────────────────────────
       if (input.idempotencyKey) {
@@ -77,28 +74,59 @@ export class MutationResolver {
       }
 
       // ── Resolve upload scalar ──────────────────────────────
-      const { filename, mimetype, createReadStream } = await input.file;
-      const stream = createReadStream();
+      if (String(user.role).toLowerCase() !== 'admin' && input.patientId && input.patientId !== user.sub) {
+        return { message: 'You can only upload records for yourself' } as UnauthorizedError;
+      }
+      const { createReadStream } = await input.file;
+      const chunks: Buffer[] = [];
+      for await (const chunk of createReadStream()) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      if (chunks.length === 0) {
+        return {
+          message: 'Uploaded file is empty',
+          fieldErrors: [{ field: 'file', message: 'Uploaded file is empty' }],
+        } as ValidationError;
+      }
+
+      const storedRecordType = Object.values(StoredRecordType).find(
+        (recordType) => recordType === input.recordType,
+      );
+      if (!storedRecordType) {
+        return {
+          message: `Unsupported record type: ${input.recordType}`,
+          fieldErrors: [{ field: 'recordType', message: 'Unsupported record type' }],
+        } as ValidationError;
+      }
 
       // ── Delegate to domain service ─────────────────────────
-      const { record, jobId, estimatedCompletionTime } =
-        await this.recordsService.upload({
-          stream,
-          filename,
-          mimetype,
-          recordType: input.recordType,
-          title: input.title,
-          description: input.description,
-          patientId: input.patientId ?? user.sub,
-          uploadedById: user.sub,
-          recordDate: input.recordDate,
-        });
+      const createRecordInput: CreateRecordDto = {
+        patientId: input.patientId ?? user.sub,
+        recordType: storedRecordType,
+        description: input.description,
+      };
+      const { recordId } = await this.recordsService.uploadRecord(
+        createRecordInput,
+        Buffer.concat(chunks),
+        user.sub,
+      );
+      const storedRecord = await this.recordsService.findOne(recordId);
+      const record = {
+        id: storedRecord.id,
+        patientId: storedRecord.patientId,
+        recordType: storedRecord.recordType,
+        status: 'active',
+        title: input.title,
+        description: storedRecord.description,
+        stellarTxHash: storedRecord.stellarTxHash,
+        createdAt: storedRecord.createdAt,
+        updatedAt: storedRecord.createdAt,
+        uploadedBy: user.sub,
+      };
 
       const result: UploadRecordSuccess = {
         record: record as any,
-        jobId,
-        status: JobStatus.QUEUED,
-        estimatedCompletionTime,
+        status: JobStatus.COMPLETED,
         idempotent: false,
       };
 
@@ -138,15 +166,21 @@ export class MutationResolver {
     @Args('input', { type: () => GrantAccessInput }, new ValidationPipe({ transform: true }))
     input: GrantAccessInput,
     @CurrentUser() user: GqlUser,
-  ): Promise<typeof AccessGrantPayload> {
+  ): Promise<AccessGrantSuccess | ValidationError | UnauthorizedError | NotFoundError> {
     try {
-      const grant = await this.grantsService.grant(
-        input.recordId,
-        input.providerId,
-        user.sub,
-        input.expiresAt,
-      );
-      return { grant } as AccessGrantSuccess;
+      const grant = await this.grantsService.grantAccess(user.sub, {
+        granteeId: input.providerId,
+        recordIds: [input.recordId],
+        accessLevel: AccessLevel.READ,
+        expiresAt: input.expiresAt?.toISOString(),
+      });
+      return {
+        grant: {
+          ...grant,
+          providerId: grant.granteeId,
+          recordId: grant.recordIds[0] ?? '',
+        },
+      } as unknown as AccessGrantSuccess;
     } catch (err: any) {
       if (err.status === 404) return { message: err.message } as NotFoundError;
       if (err.status === 403) return { message: err.message } as UnauthorizedError;
@@ -168,9 +202,9 @@ export class MutationResolver {
   async revokeAccess(
     @Args('grantId', { type: () => ID }) grantId: string,
     @CurrentUser() user: GqlUser,
-  ): Promise<typeof RevokeAccessPayload> {
+  ): Promise<RevokeAccessSuccess | UnauthorizedError | NotFoundError> {
     try {
-      await this.grantsService.revoke(grantId, user.sub, user.role);
+      await this.grantsService.revokeAccess(grantId, user.sub);
       return { grantId, revoked: true } as RevokeAccessSuccess;
     } catch (err: any) {
       if (err.status === 404) return { message: err.message } as NotFoundError;
@@ -190,52 +224,19 @@ export class MutationResolver {
     @Args('input', { type: () => UpdateProfileInput }, new ValidationPipe({ transform: true }))
     input: UpdateProfileInput,
     @CurrentUser() user: GqlUser,
-  ): Promise<typeof UpdateProfilePayload> {
+  ): Promise<UpdateProfileSuccess | ValidationError | UnauthorizedError> {
     try {
-      let avatarUrl: string | undefined;
-      if (input.avatar) {
-        const { createReadStream, mimetype, filename } = await input.avatar;
-        avatarUrl = await this.usersService.uploadAvatar(
-          user.sub,
-          createReadStream(),
-          filename,
-          mimetype,
-        );
-      }
-
-      const updated = await this.usersService.updateProfile(user.sub, {
+      const updated = await this.usersService.updateUser(user.sub, {
         firstName: input.firstName,
         lastName: input.lastName,
-        phoneNumber: input.phoneNumber,
-        specialty: input.specialty,
-        licenseNumber: input.licenseNumber,
-        avatarUrl,
+        specialization: input.specialty,
+        medicalLicenseNumber: input.licenseNumber,
+      }, {
+        id: user.sub,
+        role: user.role as unknown as MedicalRole,
       });
 
       return { user: updated } as UpdateProfileSuccess;
-    } catch (err: any) {
-      if (err.name === 'ValidationError')
-        return { message: err.message, fieldErrors: err.fieldErrors } as ValidationError;
-      if (err.status === 403) return { message: err.message } as UnauthorizedError;
-      throw err;
-    }
-  }
-
-  /* ═══════════════════════════════════════════════════════════ */
-  /*                       registerDevice                        */
-  /* ═══════════════════════════════════════════════════════════ */
-
-  @Mutation(() => RegisterDevicePayload, {
-    description: 'Register a push notification device token for the current user',
-  })
-  async registerDevice(
-    @Args('input', { type: () => RegisterDeviceInput }, new ValidationPipe({ transform: true }))
-    input: RegisterDeviceInput,
-    @CurrentUser() user: GqlUser,
-  ): Promise<typeof RegisterDevicePayload> {
-    try {
-      const device = await this.devicesService.register(user.sub, input);
-      return { deviceId: device.id, registered: true } as RegisterDeviceSuccess;
     } catch (err: any) {
       if (err.name === 'ValidationError')
         return { message: err.message, fieldErrors: err.fieldErrors } as ValidationError;
@@ -254,16 +255,18 @@ export class MutationResolver {
   async submitGdprRequest(
     @Args('type', { type: () => GdprRequestType }) type: GdprRequestType,
     @CurrentUser() user: GqlUser,
-  ): Promise<typeof GdprRequestPayload> {
+  ): Promise<GdprRequestSuccess | ValidationError | UnauthorizedError> {
     try {
-      const { jobId, estimatedCompletionTime } = await this.gdprService.submitRequest(
-        user.sub,
-        type,
-      );
+      const request = type === GdprRequestType.ERASURE
+        ? await this.gdprService.createErasureRequest(user.sub, {
+            userId: user.sub,
+            patientId: String(user.role).toLowerCase() === 'patient' ? user.sub : undefined,
+            identity: user.sub,
+          })
+        : await this.gdprService.createExportRequest(user.sub);
       return {
-        jobId,
+        jobId: request.id,
         status: JobStatus.QUEUED,
-        estimatedCompletionTime,
       } as GdprRequestSuccess;
     } catch (err: any) {
       if (err.status === 403) return { message: err.message } as UnauthorizedError;

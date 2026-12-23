@@ -8,7 +8,6 @@ import { ProjectionRebuildService } from './projection-rebuild.service';
 import { CheckpointService } from '../checkpoint/checkpoint.service';
 import { RebuildStatus } from '../dto/projection-status.dto';
 
-import { DropdownOptions } from '../../common/dto/dropdown-options.dto';
 import { EventStoreService } from '../../event-store/event-store.service';
 import { IEvent } from '@nestjs/cqrs';
 

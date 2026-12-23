@@ -58,7 +58,9 @@ export class GqlRolesGuard implements CanActivate {
     if (!roles?.length) return true;
     const user = GqlExecutionContext.create(ctx).getContext().req?.user;
     if (!user) throw new UnauthorizedException();
-    if (!roles.includes(user.role)) throw new ForbiddenException(`Requires role: ${roles.join(', ')}`);
+    if (!roles.some((role) => role.toLowerCase() === String(user.role).toLowerCase())) {
+      throw new ForbiddenException(`Requires role: ${roles.join(', ')}`);
+    }
     return true;
   }
 }

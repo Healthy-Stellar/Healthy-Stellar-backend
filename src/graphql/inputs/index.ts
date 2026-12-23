@@ -5,7 +5,6 @@ import {
   IsEnum,
   IsNotEmpty,
   IsOptional,
-  IsPhoneNumber,
   IsString,
   IsUUID,
   MaxLength,
@@ -146,11 +145,6 @@ export class UpdateProfileInput {
 
   @Field({ nullable: true })
   @IsOptional()
-  @IsPhoneNumber()
-  phoneNumber?: string;
-
-  @Field({ nullable: true })
-  @IsOptional()
   @IsString()
   @MaxLength(255)
   specialty?: string;
@@ -161,8 +155,6 @@ export class UpdateProfileInput {
   @MaxLength(100)
   licenseNumber?: string;
 
-  @Field(() => GraphQLUpload, { nullable: true })
-  avatar?: Promise<{ filename: string; mimetype: string; createReadStream: () => NodeJS.ReadableStream }>;
 }
 
 /* ─────────────── Register device ─────────────── */

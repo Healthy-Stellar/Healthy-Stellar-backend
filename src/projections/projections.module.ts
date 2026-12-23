@@ -14,7 +14,6 @@ import { AnalyticsProjector } from './projectors/analytics.projector';
 
 import { ProjectionRebuildService } from './rebuild/projection-rebuild.service';
 import { ProjectionRebuildProcessor } from './rebuild/projection-rebuild.processor';
-import { ProjectionDlqProcessor } from './rebuild/projection-dlq.processor';
 import { ProjectionsAdminController } from './projections-admin.controller';
 
 // Read-model entities for the CQRS projection system
@@ -45,7 +44,6 @@ import { AnalyticsSnapshot } from './entities/analytics-snapshot.entity';
     AnalyticsProjector,
     ProjectionRebuildService,
     ProjectionRebuildProcessor,
-    ProjectionDlqProcessor,
   ],
   exports: [CheckpointService, ProjectionRebuildService],
 })

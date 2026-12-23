@@ -1,8 +1,9 @@
 import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
 import { UseGuards } from '@nestjs/common';
 import { AccessControlService } from '../../access-control/services/access-control.service';
+import { AccessLevel } from '../../access-control/entities/access-grant.entity';
 import { AccessGrantType } from '../types/schema.types';
-import { GrantAccessInput, RevokeAccessInput } from '../types/inputs';
+import { GrantAccessInput } from '../inputs';
 import { GqlAuthGuard, CurrentUser } from '../guards/gql-auth.guard';
 
 @Resolver(() => AccessGrantType)
@@ -20,22 +21,22 @@ export class AccessGrantsResolver {
   @Mutation(() => AccessGrantType)
   async grantAccess(
     @Args('input') input: GrantAccessInput,
-    @CurrentUser() user: any,
+    @CurrentUser() user: { sub: string },
   ): Promise<AccessGrantType> {
-    return this.accessControlService.grantAccess(input.patientId, {
-      granteeId: input.granteeId,
-      recordIds: input.recordIds,
-      accessLevel: input.accessLevel as any,
+    return this.accessControlService.grantAccess(user.sub, {
+      granteeId: input.providerId,
+      recordIds: [input.recordId],
+      accessLevel: AccessLevel.READ,
       expiresAt: input.expiresAt?.toISOString(),
     }) as any;
   }
 
   @Mutation(() => Boolean)
   async revokeAccess(
-    @Args('input') input: RevokeAccessInput,
-    @CurrentUser() user: any,
+    @Args('grantId', { type: () => ID }) grantId: string,
+    @CurrentUser() user: { sub: string },
   ): Promise<boolean> {
-    await this.accessControlService.revokeAccess(input.grantId, user?.sub ?? '', input.reason);
+    await this.accessControlService.revokeAccess(grantId, user.sub);
     return true;
   }
 }

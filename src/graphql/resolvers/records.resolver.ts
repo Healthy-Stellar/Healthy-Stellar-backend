@@ -2,7 +2,7 @@ import { Args, Context, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
 import { UseGuards } from '@nestjs/common';
 import { RecordsService } from '../../records/services/records.service';
 import { MedicalRecordType } from '../types/schema.types';
-import { AddRecordInput } from '../types/inputs';
+import { AddRecordInput } from '../inputs';
 import { GqlAuthGuard, CurrentUser } from '../guards/gql-auth.guard';
 import { DataLoaderService } from '../dataloaders/dataloader.service';
 

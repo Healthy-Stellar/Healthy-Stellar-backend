@@ -16,9 +16,9 @@ import { Patient } from '../types/patient.type';
 import { GqlAuthGuard } from '../guards/gql-auth.guard';
 import { DataloaderService } from '../dataloader.service';
 import { MedicalRecordsService } from '../../medical-records/services/medical-records.service';
-import { AddRecordInput } from '../types/inputs';
+import { AddRecordInput } from '../inputs';
 import { TenantContext } from '../../tenant/context/tenant.context';
-import { MedicalRecordEntity } from '../../medical-records/entities/medical-record.entity';
+import { MedicalRecord as MedicalRecordEntity } from '../../medical-records/entities/medical-record.entity';
 import DataLoader from 'dataloader';
 
 interface RecordService {
@@ -124,7 +124,6 @@ export class MedicalRecordResolver {
     return {
       id: r.id,
       patientId: r.patientId,
-      cid: r.cid,
       recordType: r.recordType as string,
       stellarTxHash: r.stellarTxHash,
       uploadedBy,

@@ -2,21 +2,21 @@ import { Injectable, Scope } from '@nestjs/common';
 import * as DataLoader from 'dataloader';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
-import { MedicalRecordEntity } from '../../records/entities/medical-record.entity';
-import { AccessGrantEntity } from '../../records/entities/access-grant.entity';
+import { MedicalRecord } from '../../medical-records/entities/medical-record.entity';
+import { AccessGrant } from '../../access-control/entities/access-grant.entity';
 
 @Injectable({ scope: Scope.REQUEST })
 export class RecordDataLoader {
-  private readonly recordLoader: DataLoader<string, MedicalRecordEntity>;
-  private readonly grantsByRecordLoader: DataLoader<string, AccessGrantEntity[]>;
+  private readonly recordLoader: DataLoader<string, MedicalRecord>;
+  private readonly grantsByRecordLoader: DataLoader<string, AccessGrant[]>;
 
   constructor(
-    @InjectRepository(MedicalRecordEntity)
-    private readonly recordRepo: Repository<MedicalRecordEntity>,
-    @InjectRepository(AccessGrantEntity)
-    private readonly grantRepo: Repository<AccessGrantEntity>,
+    @InjectRepository(MedicalRecord)
+    private readonly recordRepo: Repository<MedicalRecord>,
+    @InjectRepository(AccessGrant)
+    private readonly grantRepo: Repository<AccessGrant>,
   ) {
-    this.recordLoader = new DataLoader<string, MedicalRecordEntity>(
+    this.recordLoader = new DataLoader<string, MedicalRecord>(
       async (ids: readonly string[]) => {
         const records = await this.recordRepo.find({
           where: { id: In([...ids]) },
@@ -26,27 +26,26 @@ export class RecordDataLoader {
       },
     );
 
-    this.grantsByRecordLoader = new DataLoader<string, AccessGrantEntity[]>(
+    this.grantsByRecordLoader = new DataLoader<string, AccessGrant[]>(
       async (recordIds: readonly string[]) => {
-        const grants = await this.grantRepo.find({
-          where: { recordId: In([...recordIds]) },
+        const query = this.grantRepo.createQueryBuilder('grant');
+        recordIds.forEach((id, index) => {
+          const condition = `(',' || grant.recordIds || ',') LIKE :recordId${index}`;
+          const params = { [`recordId${index}`]: `%,${id},%` };
+          if (index === 0) query.where(condition, params);
+          else query.orWhere(condition, params);
         });
-        const map = new Map<string, AccessGrantEntity[]>();
-        for (const g of grants) {
-          const list = map.get(g.recordId) ?? [];
-          list.push(g);
-          map.set(g.recordId, list);
-        }
-        return recordIds.map((id) => map.get(id) ?? []);
+        const grants = recordIds.length ? await query.getMany() : [];
+        return recordIds.map((id) => grants.filter((grant) => grant.recordIds.includes(id)));
       },
     );
   }
 
-  async loadRecord(id: string): Promise<MedicalRecordEntity> {
+  async loadRecord(id: string): Promise<MedicalRecord | null> {
     return this.recordLoader.load(id);
   }
 
-  async loadGrantsForRecord(recordId: string): Promise<AccessGrantEntity[]> {
+  async loadGrantsForRecord(recordId: string): Promise<AccessGrant[]> {
     return this.grantsByRecordLoader.load(recordId);
   }
 }

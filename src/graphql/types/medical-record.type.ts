@@ -1,4 +1,5 @@
 import { ObjectType, Field, ID, registerEnumType } from '@nestjs/graphql';
+import { RecordType } from '../enums';
 
 export enum GqlMedicalRecordStatus {
   ACTIVE = 'active',
@@ -19,7 +20,6 @@ export enum GqlRecordType {
 }
 
 registerEnumType(GqlMedicalRecordStatus, { name: 'MedicalRecordStatus' });
-registerEnumType(GqlRecordType, { name: 'RecordType' });
 
 @ObjectType()
 export class MedicalRecord {
@@ -29,8 +29,8 @@ export class MedicalRecord {
   @Field()
   patientId: string;
 
-  @Field(() => GqlRecordType)
-  recordType: GqlRecordType;
+  @Field(() => RecordType)
+  recordType: RecordType;
 
   @Field(() => GqlMedicalRecordStatus)
   status: GqlMedicalRecordStatus;
