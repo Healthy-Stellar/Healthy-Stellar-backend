@@ -12,6 +12,8 @@ export const QUEUE_NAMES = {
   USER_CSV_IMPORT: 'user-csv-import',
   PHARMACY_REORDER_ALERTS: 'pharmacy-reorder-alerts',
   ACCESS_GRANT_DISPATCH: 'access-grant-dispatch',
+  PANIC_ALERTS: 'panic-alerts',
+  OCR: 'ocr',
 } as const;
 
 export const JOB_TYPES = {

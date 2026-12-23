@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuditModule } from '../common/audit/audit.module';
+import { AuthModule } from '../auth/auth.module';
 
 import {
   MedicalCode,

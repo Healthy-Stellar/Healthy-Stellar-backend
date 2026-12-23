@@ -144,7 +144,194 @@ export class ReportService {
     return this.reportRepository.save(report);
   }
 
-  private async calculateARAgingForPeriod(asOfDate: Date): Promise<{
+  async getRevenueCycleMetrics(
+    tenantId: string,
+    startDate?: Date,
+    endDate?: Date,
+  ): Promise<{
+    totalCharges: number;
+    totalPayments: number;
+    totalAdjustments: number;
+    outstandingAR: number;
+    collectionRate: number;
+    denialRate: number;
+    cleanClaimRate: number;
+    averageDaysToPayment: number;
+    arAging: {
+      current: number;
+      days30: number;
+      days60: number;
+      days90: number;
+      days120Plus: number;
+    };
+  }> {
+    const periodEnd = endDate ?? new Date();
+    const periodStart =
+      startDate ?? new Date(periodEnd.getTime() - 365 * 24 * 60 * 60 * 1000);
+
+    const [billings, claims, payments] = await Promise.all([
+      this.billingRepository.find({
+        where: { tenantId, serviceDate: Between(periodStart, periodEnd) },
+      }),
+      this.claimRepository.find({
+        where: { tenantId, serviceStartDate: Between(periodStart, periodEnd) },
+      }),
+      this.paymentRepository.find({
+        where: {
+          tenantId,
+          paymentDate: Between(periodStart, periodEnd),
+          status: PaymentStatus.COMPLETED,
+        },
+      }),
+    ]);
+
+    const totalCharges = billings.reduce((sum, b) => sum + Number(b.totalCharges), 0);
+    const totalPayments = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+    const totalAdjustments = billings.reduce((sum, b) => sum + Number(b.totalAdjustments), 0);
+    const outstandingAR = billings.reduce((sum, b) => sum + Number(b.balance), 0);
+
+    const claimsSubmitted = claims.filter((c) => c.status !== ClaimStatus.DRAFT).length;
+    const claimsDenied = claims.filter((c) => c.status === ClaimStatus.DENIED).length;
+
+    const cleanClaimRate =
+      claimsSubmitted > 0
+        ? ((claimsSubmitted - claims.filter((c) => c.submissionAttempts > 1).length) /
+            claimsSubmitted) *
+          100
+        : 0;
+    const denialRate = claimsSubmitted > 0 ? (claimsDenied / claimsSubmitted) * 100 : 0;
+    const collectionRate = totalCharges > 0 ? (totalPayments / totalCharges) * 100 : 0;
+
+    const paidClaims = claims.filter((c) => c.adjudicatedAt);
+    const totalDaysToPayment = paidClaims.reduce((sum, c) => {
+      const days = Math.floor(
+        (c.adjudicatedAt.getTime() - c.submittedAt.getTime()) / (1000 * 60 * 60 * 24),
+      );
+      return sum + days;
+    }, 0);
+    const averageDaysToPayment = paidClaims.length > 0 ? totalDaysToPayment / paidClaims.length : 0;
+
+    const arAging = await this.calculateARAgingForPeriod(periodEnd, tenantId);
+
+    return {
+      totalCharges,
+      totalPayments,
+      totalAdjustments,
+      outstandingAR,
+      collectionRate,
+      denialRate,
+      cleanClaimRate,
+      averageDaysToPayment,
+      arAging,
+    };
+  }
+
+  async getProfitabilityAnalysis(
+    tenantId: string,
+    startDate?: Date,
+    endDate?: Date,
+  ): Promise<{
+    totalRevenue: number;
+    totalCosts: number;
+    grossProfit: number;
+    profitMargin: number;
+    byProvider: Array<{
+      providerId: string;
+      revenue: number;
+      costs: number;
+      profit: number;
+      margin: number;
+    }>;
+  }> {
+    const periodEnd = endDate ?? new Date();
+    const periodStart =
+      startDate ?? new Date(periodEnd.getTime() - 365 * 24 * 60 * 60 * 1000);
+
+    const billings = await this.billingRepository.find({
+      where: { tenantId, serviceDate: Between(periodStart, periodEnd) },
+    });
+
+    const providerMap: Record<
+      string,
+      { providerId: string; revenue: number; costs: number }
+    > = {};
+
+    for (const billing of billings) {
+      const providerId = billing.providerId || 'unassigned';
+      if (!providerMap[providerId]) {
+        providerMap[providerId] = { providerId, revenue: 0, costs: 0 };
+      }
+      providerMap[providerId].revenue += Number(billing.totalPayments || 0);
+      providerMap[providerId].costs += Number(billing.totalAdjustments || 0);
+    }
+
+    const byProvider = Object.values(providerMap).map((p) => {
+      const profit = p.revenue - p.costs;
+      return {
+        providerId: p.providerId,
+        revenue: p.revenue,
+        costs: p.costs,
+        profit,
+        margin: p.revenue > 0 ? (profit / p.revenue) * 100 : 0,
+      };
+    });
+
+    const totalRevenue = byProvider.reduce((sum, p) => sum + p.revenue, 0);
+    const totalCosts = byProvider.reduce((sum, p) => sum + p.costs, 0);
+    const grossProfit = totalRevenue - totalCosts;
+
+    return {
+      totalRevenue,
+      totalCosts,
+      grossProfit,
+      profitMargin: totalRevenue > 0 ? (grossProfit / totalRevenue) * 100 : 0,
+      byProvider,
+    };
+  }
+
+  async getPayerMixAnalysis(
+    tenantId: string,
+    startDate?: Date,
+    endDate?: Date,
+  ): Promise<{
+    totalRevenue: number;
+    payers: Array<{
+      payerName: string;
+      payerType: string;
+      charges: number;
+      payments: number;
+      claimCount: number;
+      percentageOfRevenue: number;
+    }>;
+  }> {
+    const periodEnd = endDate ?? new Date();
+    const periodStart =
+      startDate ?? new Date(periodEnd.getTime() - 365 * 24 * 60 * 60 * 1000);
+
+    const [claims, payments] = await Promise.all([
+      this.claimRepository.find({
+        where: { tenantId, serviceStartDate: Between(periodStart, periodEnd) },
+        relations: ['insurance'],
+      }),
+      this.paymentRepository.find({
+        where: {
+          tenantId,
+          paymentDate: Between(periodStart, periodEnd),
+          status: PaymentStatus.COMPLETED,
+        },
+      }),
+    ]);
+
+    const payers = this.calculatePayerMix(claims, payments);
+    const totalRevenue = payers.reduce((sum, p) => sum + p.payments, 0);
+
+    return { totalRevenue, payers };
+  }
+
+  private async calculateARAgingForPeriod(
+    asOfDate: Date,
+    tenantId?: string,
+  ): Promise<{
     current: number;
     days30: number;
     days60: number;
@@ -157,7 +344,10 @@ export class ReportService {
     const day120 = new Date(asOfDate.getTime() - 120 * 24 * 60 * 60 * 1000);
 
     const allBillings = await this.billingRepository.find({
-      where: { balance: MoreThanOrEqual(0.01) },
+      where: {
+        balance: MoreThanOrEqual(0.01),
+        ...(tenantId ? { tenantId } : {}),
+      },
     });
 
     let current = 0;
@@ -236,340 +426,116 @@ export class ReportService {
       .sort((a, b) => b.payments - a.payments);
   }
 
-  private calculateTopDenialReasons(denials: ClaimDenial[]): Array<{
-    reason: string;
-    count: number;
-    amount: number;
-    percentage: number;
-  }> {
+  private calculateTopDenialReasons(
+    denials: ClaimDenial[],
+  ): Array<{ reason: string; count: number; amount: number; percentage: number }> {
     const reasonMap: Record<string, { count: number; amount: number }> = {};
 
     for (const denial of denials) {
-      const reason = denial.primaryReason;
+      const reason = denial.denialReason || 'Unknown';
       if (!reasonMap[reason]) {
         reasonMap[reason] = { count: 0, amount: 0 };
       }
       reasonMap[reason].count += 1;
-      reasonMap[reason].amount += Number(denial.deniedAmount);
+      reasonMap[reason].amount += Number(denial.deniedAmount || 0);
     }
 
-    const totalDenials = denials.length;
+    const totalCount = denials.length;
 
     return Object.entries(reasonMap)
       .map(([reason, data]) => ({
         reason,
         count: data.count,
         amount: data.amount,
-        percentage: totalDenials > 0 ? (data.count / totalDenials) * 100 : 0,
+        percentage: totalCount > 0 ? (data.count / totalCount) * 100 : 0,
       }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 10);
+      .sort((a, b) => b.count - a.count);
   }
 
-  private calculateTopProcedures(billings: Billing[]): Array<{
-    cptCode: string;
-    description: string;
-    count: number;
-    charges: number;
-    collections: number;
-  }> {
-    const procedureMap: Record<
-      string,
-      { description: string; count: number; charges: number; collections: number }
-    > = {};
+  private calculateTopProcedures(
+    billings: Billing[],
+  ): Array<{ procedureCode: string; count: number; charges: number; payments: number }> {
+    const procedureMap: Record<string, { count: number; charges: number; payments: number }> = {};
 
     for (const billing of billings) {
-      for (const lineItem of billing.lineItems || []) {
-        const code = lineItem.cptCode;
+      const items = billing.lineItems || [];
+      for (const item of items) {
+        const code = item.procedureCode || 'Unknown';
         if (!procedureMap[code]) {
-          procedureMap[code] = {
-            description: lineItem.cptDescription,
-            count: 0,
-            charges: 0,
-            collections: 0,
-          };
+          procedureMap[code] = { count: 0, charges: 0, payments: 0 };
         }
         procedureMap[code].count += 1;
-        procedureMap[code].charges += Number(lineItem.totalCharge);
-        procedureMap[code].collections += Number(lineItem.paidAmount || 0);
+        procedureMap[code].charges += Number(item.totalPrice || 0);
+        procedureMap[code].payments += Number(item.paidAmount || 0);
       }
     }
 
     return Object.entries(procedureMap)
-      .map(([cptCode, data]) => ({
-        cptCode,
-        ...data,
-      }))
+      .map(([procedureCode, data]) => ({ procedureCode, ...data }))
       .sort((a, b) => b.charges - a.charges)
-      .slice(0, 20);
+      .slice(0, 10);
   }
 
-  private calculateProviderPerformance(billings: Billing[]): Array<{
+  private calculateProviderPerformance(
+    billings: Billing[],
+  ): Array<{
     providerId: string;
-    providerName: string;
     charges: number;
-    collections: number;
-    encounters: number;
-    avgRevenuePerEncounter: number;
+    payments: number;
+    collectionRate: number;
+    encounterCount: number;
   }> {
     const providerMap: Record<
       string,
-      {
-        providerName: string;
-        charges: number;
-        collections: number;
-        encounters: number;
-      }
+      { charges: number; payments: number; encounterCount: number }
     > = {};
 
     for (const billing of billings) {
-      const providerId = billing.providerId;
+      const providerId = billing.providerId || 'unassigned';
       if (!providerMap[providerId]) {
-        providerMap[providerId] = {
-          providerName: billing.providerName,
-          charges: 0,
-          collections: 0,
-          encounters: 0,
-        };
+        providerMap[providerId] = { charges: 0, payments: 0, encounterCount: 0 };
       }
-      providerMap[providerId].charges += Number(billing.totalCharges);
-      providerMap[providerId].collections += Number(billing.totalPayments);
-      providerMap[providerId].encounters += 1;
+      providerMap[providerId].charges += Number(billing.totalCharges || 0);
+      providerMap[providerId].payments += Number(billing.totalPayments || 0);
+      providerMap[providerId].encounterCount += 1;
     }
 
     return Object.entries(providerMap)
       .map(([providerId, data]) => ({
         providerId,
         ...data,
-        avgRevenuePerEncounter: data.encounters > 0 ? data.collections / data.encounters : 0,
+        collectionRate: data.charges > 0 ? (data.payments / data.charges) * 100 : 0,
       }))
-      .sort((a, b) => b.collections - a.collections);
+      .sort((a, b) => b.charges - a.charges);
   }
 
   private async calculateMonthlyTrend(
     startDate: Date,
     endDate: Date,
-  ): Promise<
-    Array<{
-      month: string;
-      charges: number;
-      payments: number;
-      adjustments: number;
-    }>
-  > {
-    const trend: Array<{
-      month: string;
-      charges: number;
-      payments: number;
-      adjustments: number;
-    }> = [];
-
-    const current = new Date(startDate);
-    current.setDate(1);
-
-    while (current <= endDate) {
-      const monthStart = new Date(current);
-      const monthEnd = new Date(current.getFullYear(), current.getMonth() + 1, 0);
-
-      const billings = await this.billingRepository.find({
-        where: { serviceDate: Between(monthStart, monthEnd) },
-      });
-
-      const payments = await this.paymentRepository.find({
-        where: {
-          paymentDate: Between(monthStart, monthEnd),
-          status: PaymentStatus.COMPLETED,
-        },
-      });
-
-      trend.push({
-        month: `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}`,
-        charges: billings.reduce((sum, b) => sum + Number(b.totalCharges), 0),
-        payments: payments.reduce((sum, p) => sum + Number(p.amount), 0),
-        adjustments: billings.reduce((sum, b) => sum + Number(b.totalAdjustments), 0),
-      });
-
-      current.setMonth(current.getMonth() + 1);
-    }
-
-    return trend;
-  }
-
-  async getARAgingReport(arAgingDto: ARAgingReportDto): Promise<{
-    summary: {
-      current: number;
-      days30: number;
-      days60: number;
-      days90: number;
-      days120Plus: number;
-      total: number;
-    };
-    details: Array<{
-      billingId: string;
-      patientId: string;
-      invoiceNumber: string;
-      serviceDate: Date;
-      balance: number;
-      agingBucket: string;
-    }>;
-  }> {
-    const asOfDate = new Date(arAgingDto.asOfDate);
-    const day30 = new Date(asOfDate.getTime() - 30 * 24 * 60 * 60 * 1000);
-    const day60 = new Date(asOfDate.getTime() - 60 * 24 * 60 * 60 * 1000);
-    const day90 = new Date(asOfDate.getTime() - 90 * 24 * 60 * 60 * 1000);
-    const day120 = new Date(asOfDate.getTime() - 120 * 24 * 60 * 60 * 1000);
-
-    const allBillings = await this.billingRepository.find({
-      where: { balance: MoreThanOrEqual(0.01) },
+  ): Promise<Array<{ month: string; charges: number; payments: number; netRevenue: number }>> {
+    const billings = await this.billingRepository.find({
+      where: { serviceDate: Between(startDate, endDate) },
     });
 
-    const summary = { current: 0, days30: 0, days60: 0, days90: 0, days120Plus: 0, total: 0 };
-    const details: Array<{
-      billingId: string;
-      patientId: string;
-      invoiceNumber: string;
-      serviceDate: Date;
-      balance: number;
-      agingBucket: string;
-    }> = [];
+    const monthMap: Record<string, { charges: number; payments: number }> = {};
 
-    for (const billing of allBillings) {
-      const serviceDate = new Date(billing.serviceDate);
-      let agingBucket: string;
-
-      if (serviceDate >= day30) {
-        summary.current += Number(billing.balance);
-        agingBucket = 'current';
-      } else if (serviceDate >= day60) {
-        summary.days30 += Number(billing.balance);
-        agingBucket = '31-60';
-      } else if (serviceDate >= day90) {
-        summary.days60 += Number(billing.balance);
-        agingBucket = '61-90';
-      } else if (serviceDate >= day120) {
-        summary.days90 += Number(billing.balance);
-        agingBucket = '91-120';
-      } else {
-        summary.days120Plus += Number(billing.balance);
-        agingBucket = '120+';
+    for (const billing of billings) {
+      const date = new Date(billing.serviceDate);
+      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      if (!monthMap[key]) {
+        monthMap[key] = { charges: 0, payments: 0 };
       }
-
-      details.push({
-        billingId: billing.id,
-        patientId: billing.patientId,
-        invoiceNumber: billing.invoiceNumber,
-        serviceDate: billing.serviceDate,
-        balance: Number(billing.balance),
-        agingBucket,
-      });
+      monthMap[key].charges += Number(billing.totalCharges || 0);
+      monthMap[key].payments += Number(billing.totalPayments || 0);
     }
 
-    summary.total =
-      summary.current + summary.days30 + summary.days60 + summary.days90 + summary.days120Plus;
-
-    return { summary, details };
-  }
-
-  async getDenialAnalysisReport(analysisDto: DenialAnalysisDto): Promise<{
-    summary: {
-      totalDenials: number;
-      totalDeniedAmount: number;
-      appealedCount: number;
-      overturnedCount: number;
-      recoveredAmount: number;
-    };
-    byReason: Array<{ reason: string; count: number; amount: number; percentage: number }>;
-    byPayer: Array<{ payerName: string; count: number; amount: number }>;
-    trend: Array<{ month: string; count: number; amount: number }>;
-  }> {
-    const startDate = new Date(analysisDto.startDate);
-    const endDate = new Date(analysisDto.endDate);
-
-    const denials = await this.denialRepository.find({
-      where: { denialDate: Between(startDate, endDate) },
-      relations: ['claim', 'claim.insurance', 'appeals'],
-    });
-
-    const summary = {
-      totalDenials: denials.length,
-      totalDeniedAmount: denials.reduce((sum, d) => sum + Number(d.deniedAmount), 0),
-      appealedCount: denials.filter((d) => d.appeals && d.appeals.length > 0).length,
-      overturnedCount: denials.filter((d) => d.isResolved && d.resolutionType === 'appeal_approved')
-        .length,
-      recoveredAmount: denials
-        .filter((d) => d.isResolved)
-        .reduce((sum, d) => sum + Number(d.recoveredAmount || 0), 0),
-    };
-
-    const byReasonMap: Record<string, { count: number; amount: number }> = {};
-    const byPayerMap: Record<string, { count: number; amount: number }> = {};
-    const trendMap: Record<string, { count: number; amount: number }> = {};
-
-    for (const denial of denials) {
-      const reason = denial.primaryReason;
-      if (!byReasonMap[reason]) {
-        byReasonMap[reason] = { count: 0, amount: 0 };
-      }
-      byReasonMap[reason].count += 1;
-      byReasonMap[reason].amount += Number(denial.deniedAmount);
-
-      const payerName = denial.claim?.insurance?.payerName || 'Unknown';
-      if (!byPayerMap[payerName]) {
-        byPayerMap[payerName] = { count: 0, amount: 0 };
-      }
-      byPayerMap[payerName].count += 1;
-      byPayerMap[payerName].amount += Number(denial.deniedAmount);
-
-      const month = `${denial.denialDate.getFullYear()}-${String(denial.denialDate.getMonth() + 1).padStart(2, '0')}`;
-      if (!trendMap[month]) {
-        trendMap[month] = { count: 0, amount: 0 };
-      }
-      trendMap[month].count += 1;
-      trendMap[month].amount += Number(denial.deniedAmount);
-    }
-
-    return {
-      summary,
-      byReason: Object.entries(byReasonMap)
-        .map(([reason, data]) => ({
-          reason,
-          ...data,
-          percentage: summary.totalDenials > 0 ? (data.count / summary.totalDenials) * 100 : 0,
-        }))
-        .sort((a, b) => b.count - a.count),
-      byPayer: Object.entries(byPayerMap)
-        .map(([payerName, data]) => ({ payerName, ...data }))
-        .sort((a, b) => b.count - a.count),
-      trend: Object.entries(trendMap)
-        .map(([month, data]) => ({ month, ...data }))
-        .sort((a, b) => a.month.localeCompare(b.month)),
-    };
-  }
-
-  async getReportHistory(searchDto: {
-    reportType?: ReportType;
-    periodType?: PeriodType;
-    startDate?: string;
-    endDate?: string;
-  }): Promise<RevenueReport[]> {
-    const where: any = {};
-
-    if (searchDto.reportType) {
-      where.reportType = searchDto.reportType;
-    }
-
-    if (searchDto.periodType) {
-      where.periodType = searchDto.periodType;
-    }
-
-    if (searchDto.startDate && searchDto.endDate) {
-      where.generatedAt = Between(new Date(searchDto.startDate), new Date(searchDto.endDate));
-    }
-
-    return this.reportRepository.find({
-      where,
-      order: { generatedAt: 'DESC' },
-      take: 50,
-    });
+    return Object.entries(monthMap)
+      .map(([month, data]) => ({
+        month,
+        charges: data.charges,
+        payments: data.payments,
+        netRevenue: data.payments - data.charges,
+      }))
+      .sort((a, b) => a.month.localeCompare(b.month));
   }
 }

@@ -1,275 +1,88 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  IsString,
-  IsEnum,
-  IsOptional,
-  IsNumber,
   IsArray,
-  IsDateString,
-  IsIn,
-  MaxLength,
-  IsBoolean,
+  IsEnum,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { PaymentMethod, PaymentStatus } from '../../common/enums';
-import { SUPPORTED_CURRENCIES } from '../../common/constants/currency.constants';
 
-class PaymentAllocationDto {
-  @ApiProperty()
-  @IsString()
-  lineItemId: string;
-
-  @ApiProperty()
-  @IsNumber()
-  amount: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  adjustmentAmount?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  adjustmentReason?: string;
-}
-
-class CardDetailsDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(4)
-  lastFour?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  brand?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  expiryMonth?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  expiryYear?: number;
-}
-
-class AchDetailsDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  bankName?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(4)
-  accountLastFour?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(4)
-  routingLastFour?: string;
+export enum PaymentMethod {
+  CASH = 'cash',
+  CREDIT_CARD = 'credit_card',
+  DEBIT_CARD = 'debit_card',
+  BANK_TRANSFER = 'bank_transfer',
+  INSURANCE = 'insurance',
+  CHECK = 'check',
+  OTHER = 'other',
 }
 
 export class CreatePaymentDto {
-  @ApiProperty()
-  @IsString()
-  @MaxLength(100)
-  billingId: string;
+  @ApiProperty({ description: 'Invoice ID being paid' })
+  @IsUUID()
+  @IsNotEmpty()
+  invoiceId: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  claimId?: string;
-
-  @ApiProperty()
-  @IsString()
-  @MaxLength(100)
-  patientId: string;
-
-  @ApiProperty({ enum: PaymentMethod })
-  @IsEnum(PaymentMethod)
-  paymentMethod: PaymentMethod;
-
-  @ApiProperty({ example: 150.0 })
+  @ApiProperty({ description: 'Payment amount', minimum: 0 })
   @IsNumber()
+  @Min(0)
   amount: number;
 
-  @ApiPropertyOptional({
-    enum: SUPPORTED_CURRENCIES,
-    description: 'Must match the billing currency when provided. Defaults to the billing currency.',
-  })
-  @IsOptional()
-  @IsIn(SUPPORTED_CURRENCIES)
-  currency?: string;
-
-  @ApiProperty()
-  @IsDateString()
-  paymentDate: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  payerName?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(50)
-  payerId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(50)
-  checkNumber?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  transactionId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(50)
-  eraNumber?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  isPatientPayment?: boolean;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  isInsurancePayment?: boolean;
-
-  @ApiPropertyOptional({ type: [PaymentAllocationDto] })
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => PaymentAllocationDto)
-  paymentAllocation?: PaymentAllocationDto[];
-
-  @ApiPropertyOptional({ type: CardDetailsDto })
-  @IsOptional()
-  @ValidateNested()
-  @Type(() => CardDetailsDto)
-  cardDetails?: CardDetailsDto;
-
-  @ApiPropertyOptional({ type: AchDetailsDto })
-  @IsOptional()
-  @ValidateNested()
-  @Type(() => AchDetailsDto)
-  achDetails?: AchDetailsDto;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  notes?: string;
-}
-
-export class UpdatePaymentDto {
-  @ApiPropertyOptional({ enum: PaymentStatus })
-  @IsOptional()
-  @IsEnum(PaymentStatus)
-  status?: PaymentStatus;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsDateString()
-  postedDate?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => PaymentAllocationDto)
-  paymentAllocation?: PaymentAllocationDto[];
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  notes?: string;
-}
-
-export class RefundPaymentDto {
-  @ApiProperty()
-  @IsString()
-  paymentId: string;
-
-  @ApiProperty()
-  @IsNumber()
-  refundAmount: number;
-
-  @ApiProperty()
-  @IsString()
-  reason: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  notes?: string;
-}
-
-export class PaymentSearchDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  patientId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  billingId?: string;
-
-  @ApiPropertyOptional({ enum: PaymentStatus })
-  @IsOptional()
-  @IsEnum(PaymentStatus)
-  status?: PaymentStatus;
-
-  @ApiPropertyOptional({ enum: PaymentMethod })
-  @IsOptional()
+  @ApiProperty({ enum: PaymentMethod, description: 'Payment method' })
   @IsEnum(PaymentMethod)
-  paymentMethod?: PaymentMethod;
+  method: PaymentMethod;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Payment reference number' })
   @IsOptional()
-  @IsBoolean()
-  isPatientPayment?: boolean;
+  @IsString()
+  reference?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Additional notes' })
   @IsOptional()
-  @IsBoolean()
-  isInsurancePayment?: boolean;
+  @IsString()
+  notes?: string;
+}
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsDateString()
-  startDate?: string;
+export class BatchPaymentItemDto {
+  @ApiProperty({ description: 'Invoice ID being paid' })
+  @IsUUID()
+  @IsNotEmpty()
+  invoiceId: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsDateString()
-  endDate?: string;
-
-  @ApiPropertyOptional({ default: 1 })
-  @IsOptional()
+  @ApiProperty({ description: 'Payment amount', minimum: 0 })
   @IsNumber()
-  page?: number;
+  @Min(0)
+  amount: number;
 
-  @ApiPropertyOptional({ default: 20 })
+  @ApiPropertyOptional({ description: 'Payment reference number' })
   @IsOptional()
-  @IsNumber()
-  limit?: number;
+  @IsString()
+  reference?: string;
+}
+
+export class BatchPaymentDto {
+  @ApiProperty({ enum: PaymentMethod, description: 'Payment method for the batch' })
+  @IsEnum(PaymentMethod)
+  method: PaymentMethod;
+
+  @ApiProperty({ type: [BatchPaymentItemDto], description: 'Payments to process' })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => BatchPaymentItemDto)
+  payments: BatchPaymentItemDto[];
+
+  @ApiPropertyOptional({ description: 'Batch reference number' })
+  @IsOptional()
+  @IsString()
+  reference?: string;
+
+  @ApiPropertyOptional({ description: 'Additional notes' })
+  @IsOptional()
+  @IsString()
+  notes?: string;
 }
