@@ -3,9 +3,10 @@ import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { CriticalValueDefinitionsService } from '../services/critical-value-definitions.service';
 import { CriticalAlertsService } from '../services/critical-alerts.service';
 import { CreateCriticalValueDefinitionDto } from '../dto/create-critical-value-definition.dto';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { RolesGuard } from '../auth/guards/roles.guard';
-import { Roles } from '../auth/decorators/roles.decorator';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/guards/roles.guard';
+import { Roles } from '../../auth/decorators/roles.decorator';
+import { UserRole } from '../../auth/entities/user.entity';
 
 @ApiTags('Laboratory - Critical Values')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -62,7 +63,7 @@ export class CriticalValuesController {
   // ── Provider: acknowledge an alert ────────────────────────────────────────
 
   @Post(':id/acknowledge')
-  @Roles('doctor', 'nurse', 'lab-technician', 'lab-director')
+  @Roles(UserRole.PHYSICIAN, UserRole.NURSE, UserRole.MEDICAL_RECORDS, UserRole.ADMIN)
   @ApiOperation({ summary: 'Acknowledge a critical value alert' })
   acknowledge(
     @Param('id') id: string,
